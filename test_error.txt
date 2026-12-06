@@ -1,0 +1,22 @@
+test_report_generator (unittest.loader._FailedTest.test_report_generator) ... ERROR
+
+======================================================================
+ERROR: test_report_generator (unittest.loader._FailedTest.test_report_generator)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_report_generator
+Traceback (most recent call last):
+  File "C:\Users\dell\AppData\Local\Programs\Python\Python315\Lib\unittest\loader.py", line 433, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "C:\Users\dell\AppData\Local\Programs\Python\Python315\Lib\unittest\loader.py", line 374, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "C:\Users\dell\Desktop\Fertility management system\tests\test_report_generator.py", line 347
+    ```
+    ^
+SyntaxError: invalid syntax
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
