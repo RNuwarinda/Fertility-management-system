@@ -4,6 +4,7 @@ import sqlite3
 from datetime import date, datetime
 
 import pandas as pd
+import plotly.express as px
 import streamlit as st
 
 from models.fertility_assessment import FertilityAssessment
@@ -51,6 +52,474 @@ selected_section = st.sidebar.radio(
 
 st.header(selected_section)
 st.write(section_descriptions[selected_section])
+
+if selected_section == "Dashboard":
+    st.markdown(
+        """
+        <style>
+        :root {
+            --deep-teal: #123B50;
+            --turquoise: #28A6A1;
+            --mint-green: #DCEFEB;
+            --warm-gold: #E9B872;
+            --soft-grey: #F5F7FA;
+            --ink: #203642;
+            --muted: #657985;
+        }
+        [data-testid="stAppViewContainer"] {
+            background: var(--soft-grey);
+        }
+        .block-container {
+            padding-top: 1.5rem;
+            padding-bottom: 2.5rem;
+        }
+        .dashboard-hero {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            padding: 1.5rem 1.8rem;
+            margin: 0.5rem 0 1.25rem 0;
+            border-radius: 18px;
+            color: #ffffff;
+            background: linear-gradient(115deg, #123B50 0%, #1B6570 100%);
+            box-shadow: 0 8px 24px rgba(18, 59, 80, 0.12);
+        }
+        .dashboard-kicker {
+            color: var(--mint-green);
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            margin-bottom: 0.35rem;
+        }
+        .dashboard-hero-title {
+            font-size: 1.65rem;
+            line-height: 1.25;
+            font-weight: 700;
+            margin: 0;
+        }
+        .dashboard-hero-copy {
+            color: #E5F0F1;
+            font-size: 0.98rem;
+            margin-top: 0.45rem;
+        }
+        .demo-badge {
+            flex: 0 0 auto;
+            padding: 0.45rem 0.8rem;
+            border: 1px solid rgba(255, 255, 255, 0.35);
+            border-radius: 999px;
+            color: #FFFFFF;
+            background: rgba(255, 255, 255, 0.12);
+            font-size: 0.78rem;
+            font-weight: 650;
+            letter-spacing: 0.04em;
+        }
+        .metric-card {
+            min-height: 118px;
+            padding: 1.15rem 1.25rem;
+            border: 1px solid #E6ECEF;
+            border-left: 5px solid var(--card-accent);
+            border-radius: 14px;
+            background: #FFFFFF;
+            box-shadow: 0 4px 14px rgba(18, 59, 80, 0.055);
+        }
+        .metric-label {
+            color: var(--muted);
+            font-size: 0.86rem;
+            font-weight: 600;
+            line-height: 1.3;
+        }
+        .metric-value {
+            color: var(--deep-teal);
+            font-size: 2rem;
+            font-weight: 750;
+            line-height: 1.15;
+            margin-top: 0.55rem;
+        }
+        .dashboard-section-note {
+            color: var(--muted);
+            font-size: 0.9rem;
+            margin-top: -0.5rem;
+            margin-bottom: 0.6rem;
+            padding: 0.35rem 0.65rem;
+            border-radius: 8px;
+            background: var(--mint-green);
+            display: inline-block;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """
+        <div class="dashboard-hero">
+            <div>
+                <div class="dashboard-kicker">Care coordination overview</div>
+                <div class="dashboard-hero-title">Fertility care dashboard</div>
+                <div class="dashboard-hero-copy">
+                    A clear snapshot of registered records and outstanding follow-ups.
+                </div>
+            </div>
+            <div class="demo-badge">FICTIONAL DEMONSTRATION DATA</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    assessment_statuses = (
+        "open",
+        "in_progress",
+        "completed",
+        "follow_up_required",
+        "cancelled",
+    )
+    investigation_statuses = (
+        "requested",
+        "pending",
+        "completed",
+        "cancelled",
+    )
+    outstanding_investigation_statuses = ("requested", "pending")
+    outstanding_appointment_statuses = (
+        "scheduled",
+        "confirmed",
+        "missed",
+        "rescheduled",
+    )
+    today = date.today()
+
+    try:
+        with database_manager.connection() as connection:
+            totals = connection.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM women) AS women_count,
+                    (SELECT COUNT(*) FROM assessments) AS assessments_count,
+                    (SELECT COUNT(*) FROM investigations) AS investigations_count,
+                    (SELECT COUNT(*) FROM appointments) AS appointments_count
+                """
+            ).fetchone()
+            assessment_status_rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS record_count
+                FROM assessments
+                GROUP BY status
+                """
+            ).fetchall()
+            investigation_status_rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS record_count
+                FROM investigations
+                GROUP BY status
+                """
+            ).fetchall()
+            appointment_rows = connection.execute(
+                """
+                SELECT
+                    a.appointment_id,
+                    w.full_name AS woman_name,
+                    a.purpose,
+                    a.appointment_date,
+                    a.status
+                FROM appointments AS a
+                JOIN women AS w ON w.person_id = a.person_id
+                WHERE a.appointment_date IS NOT NULL
+                ORDER BY a.appointment_date, a.appointment_id
+                """
+            ).fetchall()
+            outstanding_investigation_rows = connection.execute(
+                """
+                SELECT
+                    i.investigation_id,
+                    i.investigation_name,
+                    i.status,
+                    a.assessment_id,
+                    w.full_name AS woman_name
+                FROM investigations AS i
+                JOIN assessments AS a ON a.assessment_id = i.assessment_id
+                JOIN women AS w ON w.person_id = a.person_id
+                WHERE i.status IN (?, ?)
+                ORDER BY i.status, w.full_name, i.investigation_id
+                """,
+                outstanding_investigation_statuses,
+            ).fetchall()
+            outstanding_appointment_rows = connection.execute(
+                """
+                SELECT
+                    a.appointment_id,
+                    w.full_name AS woman_name,
+                    a.purpose,
+                    a.appointment_date,
+                    a.status
+                FROM appointments AS a
+                JOIN women AS w ON w.person_id = a.person_id
+                WHERE a.status IN (?, ?, ?, ?)
+                ORDER BY a.status, a.appointment_date, a.appointment_id
+                """,
+                outstanding_appointment_statuses,
+            ).fetchall()
+    except sqlite3.Error as error:
+        st.error(f"Could not load dashboard data from the database: {error}")
+    else:
+        metric_definitions = (
+            ("Total women registered", totals["women_count"], "#28A6A1"),
+            ("Total fertility assessments", totals["assessments_count"], "#123B50"),
+            ("Total investigations", totals["investigations_count"], "#7BBFAE"),
+            ("Total appointments", totals["appointments_count"], "#E9B872"),
+        )
+        metric_columns = st.columns(4)
+        for column, (label, value, accent) in zip(
+            metric_columns, metric_definitions
+        ):
+            with column:
+                st.markdown(
+                    f"""
+                    <div class="metric-card" style="--card-accent: {accent};">
+                        <div class="metric-label">{label}</div>
+                        <div class="metric-value">{value:,}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        st.write("")
+        chart_columns = st.columns(2)
+        with chart_columns[0]:
+            st.subheader("Assessment status")
+            st.markdown(
+                '<div class="dashboard-section-note">Current workflow status across all assessments.</div>',
+                unsafe_allow_html=True,
+            )
+            if assessment_status_rows:
+                counts_by_status = {
+                    row["status"]: row["record_count"]
+                    for row in assessment_status_rows
+                }
+                assessment_chart_data = pd.DataFrame(
+                    {
+                        "Status": assessment_statuses,
+                        "Records": [
+                            counts_by_status.get(status, 0)
+                            for status in assessment_statuses
+                        ],
+                    }
+                )
+                assessment_figure = px.bar(
+                    assessment_chart_data,
+                    x="Records",
+                    y="Status",
+                    orientation="h",
+                    color="Status",
+                    category_orders={
+                        "Status": list(reversed(assessment_statuses))
+                    },
+                    color_discrete_map={
+                        "open": "#28A6A1",
+                        "in_progress": "#123B50",
+                        "completed": "#7BBFAE",
+                        "follow_up_required": "#E9B872",
+                        "cancelled": "#A8B4BA",
+                    },
+                )
+                assessment_figure.update_layout(
+                    showlegend=False,
+                    plot_bgcolor="#FFFFFF",
+                    paper_bgcolor="#FFFFFF",
+                    font_color="#203642",
+                    margin=dict(l=12, r=12, t=18, b=12),
+                    xaxis_title="Assessments",
+                    yaxis_title=None,
+                )
+                assessment_figure.update_xaxes(
+                    rangemode="tozero",
+                    dtick=1,
+                    gridcolor="#E8EEF1",
+                )
+                assessment_figure.update_traces(
+                    texttemplate="%{x}",
+                    textposition="outside",
+                    cliponaxis=False,
+                )
+                st.plotly_chart(
+                    assessment_figure,
+                    use_container_width=True,
+                    config={"displayModeBar": False},
+                )
+            else:
+                st.info("No assessment records are available yet.")
+
+        with chart_columns[1]:
+            st.subheader("Investigation status")
+            st.markdown(
+                '<div class="dashboard-section-note">Recorded investigation workflow status.</div>',
+                unsafe_allow_html=True,
+            )
+            if investigation_status_rows:
+                counts_by_status = {
+                    row["status"]: row["record_count"]
+                    for row in investigation_status_rows
+                }
+                investigation_chart_data = pd.DataFrame(
+                    {
+                        "Status": investigation_statuses,
+                        "Records": [
+                            counts_by_status.get(status, 0)
+                            for status in investigation_statuses
+                        ],
+                    }
+                )
+                investigation_figure = px.bar(
+                    investigation_chart_data,
+                    x="Records",
+                    y="Status",
+                    orientation="h",
+                    color="Status",
+                    category_orders={
+                        "Status": list(reversed(investigation_statuses))
+                    },
+                    color_discrete_map={
+                        "requested": "#E9B872",
+                        "pending": "#28A6A1",
+                        "completed": "#7BBFAE",
+                        "cancelled": "#A8B4BA",
+                    },
+                )
+                investigation_figure.update_layout(
+                    showlegend=False,
+                    plot_bgcolor="#FFFFFF",
+                    paper_bgcolor="#FFFFFF",
+                    font_color="#203642",
+                    margin=dict(l=12, r=12, t=18, b=12),
+                    xaxis_title="Investigations",
+                    yaxis_title=None,
+                )
+                investigation_figure.update_xaxes(
+                    rangemode="tozero",
+                    dtick=1,
+                    gridcolor="#E8EEF1",
+                )
+                investigation_figure.update_traces(
+                    texttemplate="%{x}",
+                    textposition="outside",
+                    cliponaxis=False,
+                )
+                st.plotly_chart(
+                    investigation_figure,
+                    use_container_width=True,
+                    config={"displayModeBar": False},
+                )
+            else:
+                st.info("No investigation records are available yet.")
+
+        upcoming_appointments = []
+        invalid_appointment_date_ids = []
+        parsed_appointment_dates = {}
+        for row in appointment_rows:
+            appointment_id = row["appointment_id"]
+            date_text = row["appointment_date"]
+            try:
+                appointment_date = date.fromisoformat(date_text)
+                if appointment_date.isoformat() != date_text:
+                    raise ValueError("Date is not in exact YYYY-MM-DD format.")
+            except (TypeError, ValueError):
+                invalid_appointment_date_ids.append(appointment_id)
+                continue
+
+            parsed_appointment_dates[appointment_id] = appointment_date
+            if appointment_date >= today:
+                upcoming_appointments.append(
+                    {
+                        "Appointment ID": appointment_id,
+                        "Woman": row["woman_name"],
+                        "Purpose": row["purpose"],
+                        "Appointment date": appointment_date.strftime(
+                            "%d %b %Y"
+                        ),
+                        "Status": row["status"],
+                    }
+                )
+
+        st.subheader("Upcoming appointments")
+        st.markdown(
+            '<div class="dashboard-section-note">Appointments scheduled for today or a future date.</div>',
+            unsafe_allow_html=True,
+        )
+        if upcoming_appointments:
+            st.dataframe(
+                pd.DataFrame(upcoming_appointments),
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.info("There are no upcoming appointments with a set date.")
+
+        st.subheader("Outstanding follow-ups")
+        st.markdown(
+            '<div class="dashboard-section-note">Items that still need coordination or follow-up.</div>',
+            unsafe_allow_html=True,
+        )
+        follow_up_columns = st.columns(2)
+        with follow_up_columns[0]:
+            st.markdown("#### Investigations")
+            if outstanding_investigation_rows:
+                investigation_follow_ups = [
+                    {
+                        "Investigation ID": row["investigation_id"],
+                        "Investigation": row["investigation_name"],
+                        "Woman": row["woman_name"],
+                        "Assessment ID": row["assessment_id"],
+                        "Status": row["status"],
+                    }
+                    for row in outstanding_investigation_rows
+                ]
+                st.dataframe(
+                    pd.DataFrame(investigation_follow_ups),
+                    hide_index=True,
+                    use_container_width=True,
+                )
+            else:
+                st.info("No requested or pending investigations.")
+
+        with follow_up_columns[1]:
+            st.markdown("#### Appointments")
+            if outstanding_appointment_rows:
+                appointment_follow_ups = []
+                for row in outstanding_appointment_rows:
+                    raw_date = row["appointment_date"]
+                    if raw_date is None:
+                        formatted_date = "Not set"
+                    else:
+                        parsed_date = parsed_appointment_dates.get(
+                            row["appointment_id"]
+                        )
+                        if parsed_date is None:
+                            formatted_date = "Invalid date"
+                        else:
+                            formatted_date = parsed_date.strftime("%d %b %Y")
+                    appointment_follow_ups.append(
+                        {
+                            "Appointment ID": row["appointment_id"],
+                            "Woman": row["woman_name"],
+                            "Purpose": row["purpose"],
+                            "Appointment date": formatted_date,
+                            "Status": row["status"],
+                        }
+                    )
+                st.dataframe(
+                    pd.DataFrame(appointment_follow_ups),
+                    hide_index=True,
+                    use_container_width=True,
+                )
+            else:
+                st.info("No outstanding appointments.")
+
+        if invalid_appointment_date_ids:
+            st.warning(
+                "Some stored appointment dates are invalid and were omitted "
+                "from the upcoming list: "
+                + ", ".join(invalid_appointment_date_ids)
+            )
 
 if selected_section == "Woman Registration":
     st.info("Use fictional demonstration data only. Do not enter real patient information.")
