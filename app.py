@@ -8,6 +8,7 @@ import streamlit as st
 
 from models.fertility_assessment import FertilityAssessment
 from models.investigation import Investigation
+from models.appointment import Appointment
 from models.woman import Woman
 from services.database import DatabaseManager
 
@@ -479,3 +480,201 @@ if selected_section == "Investigations":
                                 f"Registered {len(validated_investigations)} "
                                 "investigations successfully."
                             )
+
+if selected_section == "Appointments":
+    try:
+        with database_manager.connection() as connection:
+            woman_rows = connection.execute(
+                """
+                SELECT person_id, full_name, date_of_birth, contact_number
+                FROM women
+                ORDER BY full_name
+                """
+            ).fetchall()
+            assessment_rows = connection.execute(
+                """
+                SELECT assessment_id, person_id, assessment_date, status, notes
+                FROM assessments
+                ORDER BY assessment_date
+                """
+            ).fetchall()
+    except sqlite3.Error as error:
+        st.error(f"Could not load women and assessments: {error}")
+    else:
+        women_by_id = {}
+        for row in woman_rows:
+            try:
+                woman = Woman(
+                    person_id=row["person_id"],
+                    full_name=row["full_name"],
+                    date_of_birth=date.fromisoformat(row["date_of_birth"]),
+                    contact_number=row["contact_number"],
+                )
+            except (TypeError, ValueError) as error:
+                st.error(
+                    f"Could not load the saved woman with ID "
+                    f"'{row['person_id']}': {error}"
+                )
+            else:
+                women_by_id[woman.person_id] = woman
+
+        assessments_by_id = {}
+        for row in assessment_rows:
+            woman = women_by_id.get(row["person_id"])
+            if woman is None:
+                st.error(
+                    f"Could not load assessment '{row['assessment_id']}' "
+                    "because its woman is unavailable."
+                )
+                continue
+
+            try:
+                assessment = FertilityAssessment(
+                    assessment_id=row["assessment_id"],
+                    woman=woman,
+                    assessment_date=date.fromisoformat(
+                        row["assessment_date"]
+                    ),
+                    status=row["status"],
+                    notes=row["notes"],
+                )
+            except (TypeError, ValueError) as error:
+                st.error(
+                    f"Could not load assessment '{row['assessment_id']}': "
+                    f"{error}"
+                )
+            else:
+                assessments_by_id[assessment.assessment_id] = assessment
+
+        if not woman_rows:
+            st.info("Register a woman before creating an appointment.")
+        elif not women_by_id:
+            st.warning("No valid woman records are available for an appointment.")
+        else:
+            st.info(
+                "Use fictional demonstration data only. Do not enter real "
+                "patient information."
+            )
+            selected_person_id = st.selectbox(
+                "Woman",
+                options=list(women_by_id),
+                format_func=lambda person_id: (
+                    f"{women_by_id[person_id].full_name} "
+                    f"(ID: {person_id})"
+                ),
+            )
+            selected_woman = women_by_id[selected_person_id]
+            linked_assessment_ids = [
+                assessment_id
+                for assessment_id, assessment in assessments_by_id.items()
+                if assessment.woman is selected_woman
+            ]
+            assessment_options = [""] + linked_assessment_ids
+
+            with st.form("appointment_registration_form"):
+                appointment_id = st.text_input("Appointment ID")
+                purpose = st.text_input("Purpose")
+                selected_assessment_id = st.selectbox(
+                    "Assessment (optional)",
+                    options=assessment_options,
+                    format_func=lambda assessment_id: (
+                        "No assessment linked"
+                        if not assessment_id
+                        else (
+                            f"Assessment {assessment_id} - "
+                            f"{assessments_by_id[assessment_id].assessment_date}"
+                        )
+                    ),
+                )
+                appointment_date = st.date_input(
+                    "Appointment date (optional)",
+                    value=None,
+                )
+                appointment_status = st.selectbox(
+                    "Status",
+                    options=[
+                        "scheduled",
+                        "confirmed",
+                        "completed",
+                        "cancelled",
+                        "missed",
+                        "rescheduled",
+                    ],
+                )
+                appointment_notes = st.text_area("Notes (optional)")
+                appointment_submitted = st.form_submit_button(
+                    "Register appointment"
+                )
+
+            if appointment_submitted:
+                selected_assessment = (
+                    assessments_by_id[selected_assessment_id]
+                    if selected_assessment_id
+                    else None
+                )
+                try:
+                    appointment = Appointment(
+                        appointment_id=appointment_id,
+                        woman=selected_woman,
+                        purpose=purpose,
+                        assessment=selected_assessment,
+                        appointment_date=appointment_date,
+                        status=appointment_status,
+                        notes=appointment_notes,
+                    )
+                except (TypeError, ValueError) as error:
+                    st.error(
+                        f"Please check the appointment details: {error}"
+                    )
+                else:
+                    try:
+                        with database_manager.connection() as connection:
+                            connection.execute(
+                                """
+                                INSERT INTO appointments (
+                                    appointment_id,
+                                    person_id,
+                                    assessment_id,
+                                    purpose,
+                                    appointment_date,
+                                    status,
+                                    notes
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    appointment.appointment_id,
+                                    appointment.woman.person_id,
+                                    (
+                                        appointment.assessment.assessment_id
+                                        if appointment.assessment is not None
+                                        else None
+                                    ),
+                                    appointment.purpose,
+                                    (
+                                        appointment.appointment_date.isoformat()
+                                        if appointment.appointment_date
+                                        is not None
+                                        else None
+                                    ),
+                                    appointment.status,
+                                    appointment.notes,
+                                ),
+                            )
+                    except sqlite3.IntegrityError as error:
+                        if "appointments.appointment_id" in str(error):
+                            st.error(
+                                f"Appointment ID '{appointment.appointment_id}' "
+                                "is already registered."
+                            )
+                        else:
+                            st.error(
+                                "The appointment could not be saved because "
+                                "it conflicts with a database rule."
+                            )
+                    except sqlite3.Error as error:
+                        st.error(
+                            f"Could not save the appointment: {error}"
+                        )
+                    else:
+                        st.success("Appointment registered successfully.")
