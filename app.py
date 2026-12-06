@@ -32,6 +32,27 @@ def initialize_database() -> DatabaseManager:
 
 database_manager = initialize_database()
 
+
+def _add_investigation_entry_row() -> None:
+    """Append a stable row ID for the investigation entry form."""
+    row_ids = st.session_state["investigation_entry_row_ids"]
+    next_row_id = st.session_state["investigation_entry_next_row_id"]
+    st.session_state["investigation_entry_row_ids"] = [
+        *row_ids,
+        next_row_id,
+    ]
+    st.session_state["investigation_entry_next_row_id"] = next_row_id + 1
+
+
+def _remove_investigation_entry_row(row_id: int) -> None:
+    """Remove one investigation row while retaining at least one row."""
+    row_ids = st.session_state["investigation_entry_row_ids"]
+    if len(row_ids) > 1 and row_id in row_ids:
+        st.session_state["investigation_entry_row_ids"] = [
+            existing_id for existing_id in row_ids if existing_id != row_id
+        ]
+
+
 st.title("Fertility Assessment and Investigation Management System")
 st.write(
     "Manage fictional patient profiles, assessment records, investigations, "
@@ -47,6 +68,7 @@ section_descriptions = {
     "Reports": "This section will provide summaries of assessment and follow-up records.",
     "Data Quality": "Review data-quality errors and warnings across saved records.",
     "Search Records": "Search saved women, assessments, investigations and appointments.",
+    "Visualisations": "Explore interactive charts based on saved system records.",
 }
 
 navigation_icons = {
@@ -58,6 +80,7 @@ navigation_icons = {
     "Reports": "▥",
     "Data Quality": "✓",
     "Search Records": "⌕",
+    "Visualisations": "▥",
 }
 
 st.sidebar.markdown(
@@ -664,7 +687,12 @@ if selected_section == "Woman Registration":
     with st.form("woman_registration_form"):
         woman_id = st.text_input("Woman ID")
         full_name = st.text_input("Full name")
-        date_of_birth = st.date_input("Date of birth", value=None)
+        date_of_birth = st.date_input(
+            "Date of birth",
+            value=None,
+            min_value=date(1950, 1, 1),
+            max_value=date.today(),
+        )
         contact_number = st.text_input("Contact number")
         submitted = st.form_submit_button("Register woman")
 
@@ -896,6 +924,11 @@ if selected_section == "Investigations":
                 "patient information."
             )
 
+            if "investigation_entry_row_ids" not in st.session_state:
+                st.session_state["investigation_entry_row_ids"] = [0, 1]
+                st.session_state["investigation_entry_next_row_id"] = 2
+
+            investigation_entries = []
             with st.form("investigation_registration_form"):
                 selected_assessment_id = st.selectbox(
                     "Fertility assessment",
@@ -906,42 +939,35 @@ if selected_section == "Investigations":
                     ),
                 )
                 st.caption(
-                    "Add or remove rows in the table. All investigations will "
-                    "be saved together for the selected assessment."
+                    "Add entry rows as needed. All investigations will be "
+                    "saved together for the selected assessment."
                 )
-                investigation_rows = st.data_editor(
-                    pd.DataFrame(
-                        [
-                            {
-                                "investigation_id": "",
-                                "investigation_name": "",
-                                "investigation_date": None,
-                                "status": "requested",
-                                "result": "",
-                            },
-                            {
-                                "investigation_id": "",
-                                "investigation_name": "",
-                                "investigation_date": None,
-                                "status": "requested",
-                                "result": "",
-                            },
-                        ]
-                    ),
-                    num_rows="dynamic",
-                    hide_index=True,
-                    column_config={
-                        "investigation_id": st.column_config.TextColumn(
-                            "Investigation ID"
-                        ),
-                        "investigation_name": st.column_config.TextColumn(
-                            "Investigation name"
-                        ),
-                        "investigation_date": st.column_config.DateColumn(
-                            "Investigation date (optional)",
-                            format="YYYY-MM-DD",
-                        ),
-                        "status": st.column_config.SelectboxColumn(
+                for row_number, row_id in enumerate(
+                    st.session_state["investigation_entry_row_ids"],
+                    start=1,
+                ):
+                    st.caption(f"Investigation row {row_number}")
+                    row_columns = st.columns(
+                        [1.05, 1.35, 1.3, 1.0, 1.35, 0.8]
+                    )
+                    with row_columns[0]:
+                        investigation_id = st.text_input(
+                            "Investigation ID",
+                            key=f"investigation_entry_id_{row_id}",
+                        )
+                    with row_columns[1]:
+                        investigation_name = st.text_input(
+                            "Investigation name",
+                            key=f"investigation_entry_name_{row_id}",
+                        )
+                    with row_columns[2]:
+                        investigation_date = st.date_input(
+                            "Date (optional)",
+                            value=None,
+                            key=f"investigation_entry_date_{row_id}",
+                        )
+                    with row_columns[3]:
+                        investigation_status = st.selectbox(
                             "Status",
                             options=[
                                 "requested",
@@ -949,19 +975,54 @@ if selected_section == "Investigations":
                                 "completed",
                                 "cancelled",
                             ],
-                        ),
-                        "result": st.column_config.TextColumn(
-                            "Recorded result (optional)"
-                        ),
-                    },
-                    key="investigation_group_editor",
-                )
-                investigation_submitted = st.form_submit_button(
-                    "Register all investigations"
-                )
+                            key=f"investigation_entry_status_{row_id}",
+                        )
+                    with row_columns[4]:
+                        investigation_result = st.text_input(
+                            "Recorded result (optional)",
+                            key=f"investigation_entry_result_{row_id}",
+                        )
+                    with row_columns[5]:
+                        st.form_submit_button(
+                            "Remove",
+                            key=f"remove_investigation_entry_{row_id}",
+                            help=f"Remove investigation row {row_number}",
+                            disabled=(
+                                len(
+                                    st.session_state[
+                                        "investigation_entry_row_ids"
+                                    ]
+                                )
+                                == 1
+                            ),
+                            on_click=_remove_investigation_entry_row,
+                            args=(row_id,),
+                        )
+
+                    investigation_entries.append(
+                        {
+                            "investigation_id": investigation_id,
+                            "investigation_name": investigation_name,
+                            "investigation_date": investigation_date,
+                            "status": investigation_status,
+                            "result": investigation_result,
+                        }
+                    )
+
+                action_columns = st.columns([1, 2])
+                with action_columns[0]:
+                    st.form_submit_button(
+                        "Add investigation",
+                        key="add_investigation_entry",
+                        on_click=_add_investigation_entry_row,
+                    )
+                with action_columns[1]:
+                    investigation_submitted = st.form_submit_button(
+                        "Register all investigations"
+                    )
 
             if investigation_submitted:
-                submitted_rows = investigation_rows.to_dict(orient="records")
+                submitted_rows = investigation_entries
                 if len(submitted_rows) < 2:
                     st.error("Enter at least two investigations in the group.")
                 else:
@@ -2296,6 +2357,552 @@ if selected_section == "Search Records":
                     )
                 else:
                     st.caption(f"No matching {section_title.lower()} found.")
+
+if selected_section == "Visualisations":
+    st.markdown(
+        """
+        <style>
+        :root {
+            --viz-deep-teal: #123B50;
+            --viz-turquoise: #28A6A1;
+            --viz-mint: #DCEFEB;
+            --viz-gold: #E9B872;
+            --viz-soft-grey: #F5F7FA;
+        }
+        [data-testid="stAppViewContainer"] {
+            background: var(--viz-soft-grey);
+        }
+        .visualisations-hero {
+            padding: 1.35rem 1.65rem;
+            margin: 0.5rem 0 1.2rem 0;
+            border-radius: 16px;
+            border-bottom: 4px solid var(--viz-gold);
+            color: #FFFFFF;
+            background: linear-gradient(
+                115deg,
+                var(--viz-deep-teal) 0%,
+                var(--viz-turquoise) 100%
+            );
+            box-shadow: 0 8px 24px rgba(18, 59, 80, 0.12);
+        }
+        .visualisations-hero-kicker {
+            color: var(--viz-mint);
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+        }
+        .visualisations-hero-title {
+            margin-top: 0.25rem;
+            font-size: 1.55rem;
+            font-weight: 700;
+        }
+        .visualisations-hero-copy {
+            margin-top: 0.3rem;
+            color: #E5F0F1;
+            font-size: 0.96rem;
+        }
+        .visualisation-note {
+            margin: 0.15rem 0 0.65rem;
+            padding: 0.45rem 0.7rem;
+            border-radius: 8px;
+            background: var(--viz-mint);
+            color: #365764;
+            font-size: 0.86rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """
+        <div class="visualisations-hero">
+            <div class="visualisations-hero-kicker">Live records · interactive charts</div>
+            <div class="visualisations-hero-title">Visualisations</div>
+            <div class="visualisations-hero-copy">
+                Explore saved system records by category. Charts show record
+                counts only and do not provide clinical interpretation.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    visualisation_category = st.selectbox(
+        "Choose a visualisation category",
+        options=[
+            "Overall system overview",
+            "Woman records",
+            "Fertility assessments",
+            "Investigations",
+            "Appointments",
+        ],
+        key="visualisations_category",
+    )
+
+    try:
+        with database_manager.connection() as connection:
+            woman_rows = connection.execute(
+                """
+                SELECT person_id
+                FROM women
+                """
+            ).fetchall()
+            assessment_rows = connection.execute(
+                """
+                SELECT assessment_id, assessment_date, status
+                FROM assessments
+                """
+            ).fetchall()
+            investigation_rows = connection.execute(
+                """
+                SELECT
+                    investigation_id,
+                    investigation_name,
+                    investigation_date,
+                    status
+                FROM investigations
+                """
+            ).fetchall()
+            appointment_rows = connection.execute(
+                """
+                SELECT appointment_id, appointment_date, status
+                FROM appointments
+                """
+            ).fetchall()
+    except sqlite3.Error as error:
+        st.error(f"Could not load visualisation data from the database: {error}")
+    else:
+        chart_palette = [
+            "#123B50",
+            "#28A6A1",
+            "#7BBFAE",
+            "#E9B872",
+            "#A8B4BA",
+            "#6A9E9B",
+        ]
+        assessment_status_colors = {
+            "open": "#28A6A1",
+            "in_progress": "#123B50",
+            "completed": "#7BBFAE",
+            "follow_up_required": "#E9B872",
+            "cancelled": "#A8B4BA",
+        }
+        investigation_status_colors = {
+            "requested": "#E9B872",
+            "pending": "#28A6A1",
+            "completed": "#7BBFAE",
+            "cancelled": "#A8B4BA",
+        }
+        appointment_status_colors = {
+            "scheduled": "#28A6A1",
+            "confirmed": "#123B50",
+            "completed": "#7BBFAE",
+            "cancelled": "#A8B4BA",
+            "missed": "#E9B872",
+            "rescheduled": "#6A9E9B",
+        }
+
+        def prepare_chart_records(rows, date_field):
+            prepared_records = []
+            missing_date_count = 0
+            invalid_date_count = 0
+            for source_row in rows:
+                record = dict(source_row)
+                raw_date = record[date_field]
+                if raw_date is None or raw_date == "":
+                    record["_chart_date"] = None
+                    missing_date_count += 1
+                else:
+                    try:
+                        parsed_date = date.fromisoformat(raw_date)
+                        if parsed_date.isoformat() != raw_date:
+                            raise ValueError(
+                                "Date is not in exact YYYY-MM-DD format."
+                            )
+                    except (TypeError, ValueError):
+                        record["_chart_date"] = None
+                        invalid_date_count += 1
+                    else:
+                        record["_chart_date"] = parsed_date
+                prepared_records.append(record)
+            return prepared_records, missing_date_count, invalid_date_count
+
+        assessment_records, missing_assessment_dates, invalid_assessment_dates = (
+            prepare_chart_records(assessment_rows, "assessment_date")
+        )
+        investigation_records, missing_investigation_dates, invalid_investigation_dates = (
+            prepare_chart_records(investigation_rows, "investigation_date")
+        )
+        appointment_records, missing_appointment_dates, invalid_appointment_dates = (
+            prepare_chart_records(appointment_rows, "appointment_date")
+        )
+
+        def apply_date_filter(records, missing_count, invalid_count, label, key):
+            valid_date_records = [
+                record
+                for record in records
+                if record["_chart_date"] is not None
+            ]
+            if not valid_date_records:
+                if missing_count or invalid_count:
+                    st.info(
+                        f"No usable {label.lower()} dates are available. "
+                        "Non-time charts include all saved records; time-based "
+                        "charts cannot be displayed."
+                    )
+                return records
+
+            earliest_date = min(
+                record["_chart_date"] for record in valid_date_records
+            )
+            latest_date = max(
+                record["_chart_date"] for record in valid_date_records
+            )
+            selected_range = st.date_input(
+                f"Filter {label.lower()} by date range",
+                value=(earliest_date, latest_date),
+                min_value=earliest_date,
+                max_value=latest_date,
+                key=key,
+            )
+            if isinstance(selected_range, (tuple, list)):
+                range_start = selected_range[0] or earliest_date
+                range_end = selected_range[1] or latest_date
+            else:
+                range_start = selected_range or earliest_date
+                range_end = selected_range or latest_date
+            if range_start > range_end:
+                range_start, range_end = range_end, range_start
+
+            if missing_count or invalid_count:
+                excluded_count = missing_count + invalid_count
+                st.caption(
+                    f"{excluded_count} record(s) with missing or invalid dates "
+                    "are excluded while a date filter is active."
+                )
+            st.caption(
+                f"Showing records dated {range_start.isoformat()} through "
+                f"{range_end.isoformat()}."
+            )
+            return [
+                record
+                for record in valid_date_records
+                if range_start <= record["_chart_date"] <= range_end
+            ]
+
+        def style_figure(figure, title):
+            figure.update_layout(
+                title={"text": title, "x": 0.02, "xanchor": "left"},
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+                font_color="#203642",
+                margin=dict(l=18, r=18, t=55, b=20),
+                hoverlabel=dict(bgcolor="#FFFFFF", font_color="#203642"),
+            )
+            return figure
+
+        def show_doughnut(records, category_field, title, color_map):
+            if not records:
+                st.info(f"No records are available for {title.lower()}.")
+                return
+            counts = (
+                pd.DataFrame(records)
+                .groupby(category_field)
+                .size()
+                .reset_index(name="Records")
+            )
+            figure = px.pie(
+                counts,
+                names=category_field,
+                values="Records",
+                color=category_field,
+                hole=0.55,
+                color_discrete_map=color_map,
+                color_discrete_sequence=chart_palette,
+            )
+            style_figure(figure, title)
+            figure.update_layout(legend_title_text="")
+            figure.update_traces(
+                textposition="inside",
+                textinfo="percent+label",
+                hovertemplate="%{label}: %{value} records "
+                "(%{percent})<extra></extra>",
+            )
+            st.plotly_chart(
+                figure,
+                use_container_width=True,
+                config={"displayModeBar": False},
+            )
+
+        def show_monthly_timeline(records, title):
+            dated_records = [
+                record
+                for record in records
+                if record["_chart_date"] is not None
+            ]
+            if not dated_records:
+                st.info(f"No dated records are available for {title.lower()}.")
+                return
+            timeline = pd.DataFrame(
+                {"Date": [record["_chart_date"] for record in dated_records]}
+            )
+            timeline["Month"] = (
+                pd.to_datetime(timeline["Date"])
+                .dt.to_period("M")
+                .dt.to_timestamp()
+            )
+            monthly_counts = (
+                timeline.groupby("Month")
+                .size()
+                .reset_index(name="Records")
+            )
+            figure = px.line(
+                monthly_counts,
+                x="Month",
+                y="Records",
+                markers=True,
+            )
+            style_figure(figure, title)
+            figure.update_layout(showlegend=False)
+            figure.update_xaxes(
+                title_text="Month",
+                tickformat="%b %Y",
+                gridcolor="#E8EEF1",
+            )
+            figure.update_yaxes(
+                title_text="Records",
+                rangemode="tozero",
+                dtick=1,
+                gridcolor="#E8EEF1",
+            )
+            figure.update_traces(
+                line=dict(color="#28A6A1", width=3),
+                marker=dict(color="#E9B872", size=8),
+                hovertemplate="%{x|%B %Y}<br>Records: %{y}<extra></extra>",
+            )
+            st.plotly_chart(
+                figure,
+                use_container_width=True,
+                config={"displayModeBar": False},
+            )
+
+        def show_investigation_type_chart(records):
+            if not records:
+                st.info("No investigations are available for the selected range.")
+                return
+            type_counts = (
+                pd.DataFrame(records)
+                .groupby("investigation_name")
+                .size()
+                .reset_index(name="Records")
+                .sort_values("Records", ascending=True)
+            )
+            figure = px.bar(
+                type_counts,
+                x="Records",
+                y="investigation_name",
+                orientation="h",
+                color="investigation_name",
+                color_discrete_sequence=chart_palette,
+                labels={
+                    "investigation_name": "Investigation name/type",
+                    "Records": "Investigations",
+                },
+            )
+            style_figure(figure, "Investigations by name/type")
+            figure.update_layout(showlegend=False)
+            figure.update_xaxes(rangemode="tozero", dtick=1, gridcolor="#E8EEF1")
+            figure.update_yaxes(title_text=None)
+            figure.update_traces(
+                hovertemplate="%{y}: %{x} investigations<extra></extra>"
+            )
+            st.plotly_chart(
+                figure,
+                use_container_width=True,
+                config={"displayModeBar": False},
+            )
+
+        if visualisation_category == "Overall system overview":
+            totals = {
+                "Women": len(woman_rows),
+                "Assessments": len(assessment_rows),
+                "Investigations": len(investigation_rows),
+                "Appointments": len(appointment_rows),
+            }
+            st.markdown(
+                '<div class="visualisation-note">All-time record totals. '
+                "The database does not store a common registration timestamp "
+                "for comparing these categories over a shared date range.</div>",
+                unsafe_allow_html=True,
+            )
+            if not any(totals.values()):
+                st.info("No saved records are available to compare yet.")
+            else:
+                overview_data = pd.DataFrame(
+                    {
+                        "Record type": list(totals),
+                        "Records": list(totals.values()),
+                    }
+                )
+                figure = px.bar(
+                    overview_data,
+                    x="Record type",
+                    y="Records",
+                    color="Record type",
+                    color_discrete_map={
+                        "Women": "#28A6A1",
+                        "Assessments": "#123B50",
+                        "Investigations": "#7BBFAE",
+                        "Appointments": "#E9B872",
+                    },
+                )
+                style_figure(figure, "Total records by category")
+                figure.update_layout(showlegend=False)
+                figure.update_yaxes(
+                    title_text="Records",
+                    rangemode="tozero",
+                    dtick=1,
+                    gridcolor="#E8EEF1",
+                )
+                figure.update_xaxes(title_text=None)
+                figure.update_traces(
+                    hovertemplate="%{x}: %{y} records<extra></extra>"
+                )
+                st.plotly_chart(
+                    figure,
+                    use_container_width=True,
+                    config={"displayModeBar": False},
+                )
+
+        elif visualisation_category == "Woman records":
+            st.metric("Total registered women", len(woman_rows))
+            if not woman_rows:
+                st.info("No women are registered yet.")
+            st.info(
+                "Women registration-over-time charts are unavailable because "
+                "the women table stores date of birth, but not a registration "
+                "or creation date. Date of birth is not used as a proxy."
+            )
+
+        elif visualisation_category == "Fertility assessments":
+            if not assessment_records:
+                st.info("No fertility assessments are available yet.")
+            else:
+                filtered_assessments = apply_date_filter(
+                    assessment_records,
+                    missing_assessment_dates,
+                    invalid_assessment_dates,
+                    "assessment",
+                    "visualisations_assessment_date_range",
+                )
+                chart_columns = st.columns(2)
+                with chart_columns[0]:
+                    st.caption(
+                        "Assessment status counts for the selected date range."
+                    )
+                    show_doughnut(
+                        filtered_assessments,
+                        "status",
+                        "Assessments by status",
+                        assessment_status_colors,
+                    )
+                with chart_columns[1]:
+                    st.caption(
+                        "Monthly number of assessments recorded in the selected range."
+                    )
+                    show_monthly_timeline(
+                        filtered_assessments,
+                        "Assessments recorded over time",
+                    )
+
+        elif visualisation_category == "Investigations":
+            if not investigation_records:
+                st.info("No investigations are available yet.")
+            else:
+                filtered_investigations = apply_date_filter(
+                    investigation_records,
+                    missing_investigation_dates,
+                    invalid_investigation_dates,
+                    "investigation",
+                    "visualisations_investigation_date_range",
+                )
+                chart_columns = st.columns(2)
+                with chart_columns[0]:
+                    st.caption(
+                        "Status counts for investigations in the selected range."
+                    )
+                    show_doughnut(
+                        filtered_investigations,
+                        "status",
+                        "Investigations by status",
+                        investigation_status_colors,
+                    )
+                with chart_columns[1]:
+                    st.caption(
+                        "Counts use the investigation name saved in each record."
+                    )
+                    show_investigation_type_chart(filtered_investigations)
+
+                st.caption(
+                    "Requested and pending are grouped as outstanding; "
+                    "completed and cancelled remain separate."
+                )
+                investigation_progress = []
+                for record in filtered_investigations:
+                    if record["status"] in ("requested", "pending"):
+                        progress = "Outstanding"
+                    elif record["status"] == "completed":
+                        progress = "Completed"
+                    else:
+                        progress = "Cancelled / other"
+                    investigation_progress.append(
+                        {"Progress": progress, "Records": 1}
+                    )
+                progress_columns = st.columns(2)
+                with progress_columns[0]:
+                    show_doughnut(
+                        investigation_progress,
+                        "Progress",
+                        "Outstanding versus completed investigations",
+                        {
+                            "Outstanding": "#E9B872",
+                            "Completed": "#28A6A1",
+                            "Cancelled / other": "#A8B4BA",
+                        },
+                    )
+
+        elif visualisation_category == "Appointments":
+            if not appointment_records:
+                st.info("No appointments are available yet.")
+            else:
+                filtered_appointments = apply_date_filter(
+                    appointment_records,
+                    missing_appointment_dates,
+                    invalid_appointment_dates,
+                    "appointment",
+                    "visualisations_appointment_date_range",
+                )
+                chart_columns = st.columns(2)
+                with chart_columns[0]:
+                    st.caption(
+                        "Appointment status counts for the selected date range."
+                    )
+                    show_doughnut(
+                        filtered_appointments,
+                        "status",
+                        "Appointments by status",
+                        appointment_status_colors,
+                    )
+                with chart_columns[1]:
+                    st.caption(
+                        "Monthly counts use the saved appointment date, not a "
+                        "record-creation timestamp."
+                    )
+                    show_monthly_timeline(
+                        filtered_appointments,
+                        "Appointments over time by appointment date",
+                    )
 
 st.markdown(
     """
