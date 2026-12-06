@@ -7,12 +7,13 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from models.appointment import Appointment
 from models.fertility_assessment import FertilityAssessment
 from models.investigation import Investigation
-from models.appointment import Appointment
 from models.woman import Woman
 from services.database import DatabaseManager
 from services.data_quality_checker import DataQualityChecker
+from services.journey_tracker import JourneyTracker
 from services.report_generator import ReportGenerator
 
 
@@ -69,6 +70,7 @@ section_descriptions = {
     "Data Quality": "Review data-quality errors and warnings across saved records.",
     "Search Records": "Search saved women, assessments, investigations and appointments.",
     "Visualisations": "Explore interactive charts based on saved system records.",
+    "Journey Tracker": "Review a woman's linked administrative record history.",
 }
 
 navigation_icons = {
@@ -81,6 +83,7 @@ navigation_icons = {
     "Data Quality": "✓",
     "Search Records": "⌕",
     "Visualisations": "▥",
+    "Journey Tracker": "↗",
 }
 
 st.sidebar.markdown(
@@ -1599,13 +1602,8 @@ if selected_section == "Reports":
             appointments=appointments,
         )
         individual_tab, all_assessments_tab, follow_ups_tab = st.tabs(
-            [
-                "Individual assessment",
-                "All assessment summaries",
-                "Outstanding follow-ups",
-            ]
+            ["Individual assessment", "All assessments", "Outstanding follow-ups"]
         )
-
         with individual_tab:
             st.subheader("Individual assessment report")
             if assessments:
@@ -2357,6 +2355,472 @@ if selected_section == "Search Records":
                     )
                 else:
                     st.caption(f"No matching {section_title.lower()} found.")
+
+if selected_section == "Journey Tracker":
+    st.markdown(
+        """
+        <style>
+        :root {
+            --journey-deep-teal: #123B50;
+            --journey-turquoise: #28A6A1;
+            --journey-mint: #DCEFEB;
+            --journey-gold: #E9B872;
+            --journey-soft-grey: #F5F7FA;
+        }
+        [data-testid="stAppViewContainer"] {
+            background: var(--journey-soft-grey);
+        }
+        .journey-hero {
+            padding: 1.35rem 1.65rem;
+            margin: 0.5rem 0 1.2rem 0;
+            border-radius: 16px;
+            border-bottom: 4px solid var(--journey-gold);
+            color: #FFFFFF;
+            background: linear-gradient(
+                115deg,
+                var(--journey-deep-teal) 0%,
+                var(--journey-turquoise) 100%
+            );
+            box-shadow: 0 8px 24px rgba(18, 59, 80, 0.12);
+        }
+        .journey-hero-kicker {
+            color: var(--journey-mint);
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+        }
+        .journey-hero-title {
+            margin-top: 0.25rem;
+            font-size: 1.55rem;
+            font-weight: 700;
+        }
+        .journey-hero-copy {
+            margin-top: 0.3rem;
+            color: #E5F0F1;
+            font-size: 0.96rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """
+        <div class="journey-hero">
+            <div class="journey-hero-kicker">Administrative record history</div>
+            <div class="journey-hero-title">
+                Fertility Assessment Journey Tracker
+            </div>
+            <div class="journey-hero-copy">
+                Review linked assessments, investigations, results,
+                appointments and outstanding administrative follow-ups.
+                This view does not infer clinical progress or recommend care.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    def parse_journey_date(value, field_name, record_id):
+        if value is None:
+            return None
+        try:
+            parsed_date = date.fromisoformat(value)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"{field_name} for record '{record_id}' is not a valid date."
+            ) from error
+        if parsed_date.isoformat() != value:
+            raise ValueError(
+                f"{field_name} for record '{record_id}' is not in "
+                "YYYY-MM-DD format."
+            )
+        return parsed_date
+
+    try:
+        with database_manager.connection() as connection:
+            woman_rows = connection.execute(
+                """
+                SELECT person_id, full_name, date_of_birth, contact_number
+                FROM women
+                ORDER BY full_name, person_id
+                """
+            ).fetchall()
+    except sqlite3.Error as error:
+        st.error(f"Could not load women for the journey tracker: {error}")
+    else:
+        women_by_id = {}
+        reconstruction_errors = []
+        for row in woman_rows:
+            try:
+                woman = Woman(
+                    person_id=row["person_id"],
+                    full_name=row["full_name"],
+                    date_of_birth=parse_journey_date(
+                        row["date_of_birth"],
+                        "Date of birth",
+                        row["person_id"],
+                    ),
+                    contact_number=row["contact_number"],
+                )
+            except (TypeError, ValueError) as error:
+                reconstruction_errors.append(
+                    f"Woman ID '{row['person_id']}' could not be loaded: {error}"
+                )
+            else:
+                women_by_id[woman.person_id] = woman
+
+        if reconstruction_errors:
+            st.warning(
+                f"{len(reconstruction_errors)} woman record(s) could not be "
+                "loaded for selection."
+            )
+            with st.expander("View woman records that could not be loaded"):
+                for message in reconstruction_errors:
+                    st.write(f"- {message}")
+
+        if not woman_rows:
+            st.info(
+                "No women are registered yet. Register a fictional woman "
+                "before viewing a journey."
+            )
+        elif not women_by_id:
+            st.error("No valid woman records are available for the journey tracker.")
+        else:
+            selected_person_id = st.selectbox(
+                "Select a woman",
+                options=list(women_by_id),
+                format_func=lambda person_id: (
+                    f"{women_by_id[person_id].full_name} "
+                    f"(Woman ID: {person_id})"
+                ),
+                key="journey_tracker_person_id",
+            )
+            selected_woman = women_by_id[selected_person_id]
+            st.subheader(selected_woman.full_name)
+            st.caption(f"Woman ID: {selected_woman.person_id}")
+
+            try:
+                with database_manager.connection() as connection:
+                    assessment_rows = connection.execute(
+                        """
+                        SELECT assessment_id, person_id, assessment_date, status, notes
+                        FROM assessments
+                        WHERE person_id = ?
+                        ORDER BY assessment_date, assessment_id
+                        """,
+                        (selected_person_id,),
+                    ).fetchall()
+                    investigation_rows = connection.execute(
+                        """
+                        SELECT
+                            i.investigation_id,
+                            i.assessment_id,
+                            i.investigation_name,
+                            i.investigation_date,
+                            i.status,
+                            i.result
+                        FROM investigations AS i
+                        JOIN assessments AS a
+                            ON a.assessment_id = i.assessment_id
+                        WHERE a.person_id = ?
+                        ORDER BY i.investigation_date, i.investigation_id
+                        """,
+                        (selected_person_id,),
+                    ).fetchall()
+                    appointment_rows = connection.execute(
+                        """
+                        SELECT
+                            appointment_id,
+                            person_id,
+                            assessment_id,
+                            purpose,
+                            appointment_date,
+                            status,
+                            notes
+                        FROM appointments
+                        WHERE person_id = ?
+                        ORDER BY appointment_date, appointment_id
+                        """,
+                        (selected_person_id,),
+                    ).fetchall()
+            except sqlite3.Error as error:
+                st.error(f"Could not load this woman's journey records: {error}")
+            else:
+                assessments = []
+                assessments_by_id = {}
+                for row in assessment_rows:
+                    try:
+                        assessment = FertilityAssessment(
+                            assessment_id=row["assessment_id"],
+                            woman=selected_woman,
+                            assessment_date=parse_journey_date(
+                                row["assessment_date"],
+                                "Assessment date",
+                                row["assessment_id"],
+                            ),
+                            status=row["status"],
+                            notes=row["notes"],
+                        )
+                    except (TypeError, ValueError) as error:
+                        reconstruction_errors.append(
+                            f"Assessment ID '{row['assessment_id']}' could not "
+                            f"be loaded: {error}"
+                        )
+                    else:
+                        assessments.append(assessment)
+                        assessments_by_id[assessment.assessment_id] = assessment
+
+                investigations = []
+                for row in investigation_rows:
+                    assessment = assessments_by_id.get(row["assessment_id"])
+                    if assessment is None:
+                        reconstruction_errors.append(
+                            f"Investigation ID '{row['investigation_id']}' was "
+                            "omitted because its assessment could not be loaded."
+                        )
+                        continue
+                    try:
+                        investigation = Investigation(
+                            investigation_id=row["investigation_id"],
+                            assessment=assessment,
+                            investigation_name=row["investigation_name"],
+                            investigation_date=parse_journey_date(
+                                row["investigation_date"],
+                                "Investigation date",
+                                row["investigation_id"],
+                            ),
+                            status=row["status"],
+                            result=row["result"],
+                        )
+                    except (TypeError, ValueError) as error:
+                        reconstruction_errors.append(
+                            f"Investigation ID '{row['investigation_id']}' "
+                            f"could not be loaded: {error}"
+                        )
+                    else:
+                        investigations.append(investigation)
+
+                appointments = []
+                for row in appointment_rows:
+                    assessment = None
+                    if row["assessment_id"] is not None:
+                        assessment = assessments_by_id.get(row["assessment_id"])
+                        if assessment is None:
+                            reconstruction_errors.append(
+                                f"Appointment ID '{row['appointment_id']}' was "
+                                "omitted because its assessment could not be loaded."
+                            )
+                            continue
+                    try:
+                        appointment = Appointment(
+                            appointment_id=row["appointment_id"],
+                            woman=selected_woman,
+                            purpose=row["purpose"],
+                            assessment=assessment,
+                            appointment_date=parse_journey_date(
+                                row["appointment_date"],
+                                "Appointment date",
+                                row["appointment_id"],
+                            ),
+                            status=row["status"],
+                            notes=row["notes"],
+                        )
+                    except (TypeError, ValueError) as error:
+                        reconstruction_errors.append(
+                            f"Appointment ID '{row['appointment_id']}' could "
+                            f"not be loaded: {error}"
+                        )
+                    else:
+                        appointments.append(appointment)
+
+                if reconstruction_errors:
+                    st.warning(
+                        f"{len(reconstruction_errors)} record(s) could not be "
+                        "included in this journey."
+                    )
+                    with st.expander("View journey records that could not be loaded"):
+                        for message in reconstruction_errors:
+                            st.write(f"- {message}")
+
+                journey_tracker = JourneyTracker(
+                    selected_woman,
+                    assessments=assessments,
+                    investigations=investigations,
+                    appointments=appointments,
+                )
+                outstanding_follow_ups = (
+                    journey_tracker.get_outstanding_follow_ups()
+                )
+                metric_columns = st.columns(4)
+                metric_columns[0].metric("Assessments", len(assessments))
+                metric_columns[1].metric("Investigations", len(investigations))
+                metric_columns[2].metric("Appointments", len(appointments))
+                metric_columns[3].metric(
+                    "Outstanding follow-ups",
+                    len(outstanding_follow_ups),
+                )
+
+                unrecorded_stages = journey_tracker.get_unrecorded_stages()
+                with st.expander("Record coverage", expanded=bool(unrecorded_stages)):
+                    st.caption(
+                        "A stage without a saved record is informational only; "
+                        "the system does not assume every woman must have every "
+                        "record type."
+                    )
+                    if unrecorded_stages:
+                        for stage in unrecorded_stages:
+                            st.info(f"No {stage.lower()} record is currently on file.")
+                    else:
+                        st.success(
+                            "Assessment, investigation and appointment records "
+                            "are present for this woman."
+                        )
+
+                st.subheader("Chronological record timeline")
+                st.caption(
+                    "Registration dates, result-entry dates and actual "
+                    "appointment outcome dates are not stored. Such events "
+                    "are labelled as undated rather than assigned an inferred "
+                    "date."
+                )
+                timeline_rows = [
+                    {
+                        "Date": (
+                            event.event_date.isoformat()
+                            if event.event_date is not None
+                            else "Not recorded"
+                        ),
+                        "Date basis": event.date_label,
+                        "Event": event.title,
+                        "Record type": event.record_type,
+                        "Record ID": event.record_id,
+                        "Status": event.status,
+                        "Details": event.details,
+                    }
+                    for event in journey_tracker.get_timeline()
+                ]
+                st.dataframe(
+                    pd.DataFrame(timeline_rows),
+                    hide_index=True,
+                    use_container_width=True,
+                )
+
+                st.subheader("Inspect linked records")
+                assessment_tab, investigation_tab, appointment_tab = st.tabs(
+                    ["Assessments", "Investigations", "Appointments"]
+                )
+                with assessment_tab:
+                    if assessments:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Assessment ID": assessment.assessment_id,
+                                        "Assessment date": assessment.assessment_date.isoformat(),
+                                        "Status": assessment.status,
+                                        "Notes": assessment.notes,
+                                    }
+                                    for assessment in assessments
+                                ]
+                            ),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                    else:
+                        st.info(
+                            "No assessment records are linked to this woman yet."
+                        )
+
+                with investigation_tab:
+                    if investigations:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Investigation ID": investigation.investigation_id,
+                                        "Assessment ID": investigation.assessment.assessment_id,
+                                        "Investigation": investigation.investigation_name,
+                                        "Investigation date": (
+                                            investigation.investigation_date.isoformat()
+                                            if investigation.investigation_date
+                                            is not None
+                                            else "Not set"
+                                        ),
+                                        "Status": investigation.status,
+                                        "Recorded result": investigation.result,
+                                    }
+                                    for investigation in investigations
+                                ]
+                            ),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                    else:
+                        st.info(
+                            "No investigation records are linked to this woman yet."
+                        )
+
+                with appointment_tab:
+                    if appointments:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Appointment ID": appointment.appointment_id,
+                                        "Assessment ID": (
+                                            appointment.assessment.assessment_id
+                                            if appointment.assessment is not None
+                                            else "Not linked"
+                                        ),
+                                        "Purpose": appointment.purpose,
+                                        "Scheduled date": (
+                                            appointment.appointment_date.isoformat()
+                                            if appointment.appointment_date
+                                            is not None
+                                            else "Not set"
+                                        ),
+                                        "Status": appointment.status,
+                                        "Notes": appointment.notes,
+                                    }
+                                    for appointment in appointments
+                                ]
+                            ),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                    else:
+                        st.info(
+                            "No appointment records are linked to this woman yet."
+                        )
+
+                st.subheader("Outstanding administrative follow-ups")
+                if outstanding_follow_ups:
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "Record type": follow_up.record_type,
+                                    "Record ID": follow_up.record_id,
+                                    "Date": (
+                                        follow_up.event_date.isoformat()
+                                        if follow_up.event_date is not None
+                                        else "Not set"
+                                    ),
+                                    "Date basis": follow_up.date_label,
+                                    "Status": follow_up.status,
+                                    "Details": follow_up.details,
+                                }
+                                for follow_up in outstanding_follow_ups
+                            ]
+                        ),
+                        hide_index=True,
+                        use_container_width=True,
+                    )
+                else:
+                    st.success(
+                        "No outstanding administrative follow-ups were found."
+                    )
 
 if selected_section == "Visualisations":
     st.markdown(

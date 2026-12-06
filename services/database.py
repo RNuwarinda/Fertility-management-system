@@ -22,7 +22,11 @@ class DatabaseManager:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
 
     def initialize_database(self) -> None:
-        """Create the four application tables if they do not already exist."""
+        """Create the application's base tables if they do not exist.
+
+        This method does not apply versioned migrations. Call the migration
+        runner explicitly when a schema upgrade is approved.
+        """
         with self.connection() as connection:
             connection.execute(
                 """
@@ -218,6 +222,12 @@ class DatabaseManager:
                 )
                 """
             )
+
+    def get_schema_version(self) -> int:
+        """Return SQLite's application schema version for this database."""
+        with self.connection() as connection:
+            row = connection.execute("PRAGMA user_version").fetchone()
+            return int(row[0])
 
     def get_connection(self) -> sqlite3.Connection:
         """Open a connection with foreign-key enforcement enabled."""

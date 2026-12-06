@@ -441,6 +441,5 @@ class TestDatabaseManager(unittest.TestCase):
 
         self.assertEqual(count, 0)
 
-
 if __name__ == "__main__":
     unittest.main()

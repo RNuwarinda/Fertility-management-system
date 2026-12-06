@@ -3,6 +3,7 @@ from datetime import date
 from models.appointment import Appointment
 from models.fertility_assessment import FertilityAssessment
 from models.investigation import Investigation
+from models.woman import Woman
 
 
 class ReportGenerator:
@@ -153,7 +154,6 @@ class ReportGenerator:
             if appointment.status
             in ("scheduled", "confirmed", "missed", "rescheduled")
         ]
-
         if not outstanding_investigations and not outstanding_appointments:
             return "No outstanding follow-ups."
 
