@@ -3647,14 +3647,28 @@ if selected_section == "Visualisations":
                 if range_start <= record["_chart_date"] <= range_end
             ]
 
-        def style_figure(figure, title):
+        def style_figure(figure, title, height=380, left_margin=24):
             figure.update_layout(
-                title={"text": title, "x": 0.02, "xanchor": "left"},
+                title={
+                    "text": title,
+                    "x": 0.02,
+                    "xanchor": "left",
+                    "font": {"size": 18},
+                },
+                height=height,
+                autosize=True,
                 plot_bgcolor="#FFFFFF",
                 paper_bgcolor="#FFFFFF",
-                font_color="#203642",
-                margin=dict(l=18, r=18, t=55, b=20),
-                hoverlabel=dict(bgcolor="#FFFFFF", font_color="#203642"),
+                font=dict(
+                    family="Arial, sans-serif",
+                    size=13,
+                    color="#203642",
+                ),
+                margin=dict(l=left_margin, r=24, t=62, b=32),
+                hoverlabel=dict(
+                    bgcolor="#FFFFFF",
+                    font=dict(size=13, color="#203642"),
+                ),
             )
             return figure
 
@@ -3668,20 +3682,42 @@ if selected_section == "Visualisations":
                 .size()
                 .reset_index(name="Records")
             )
+            if counts.empty:
+                st.info(f"No categorized records are available for {title.lower()}.")
+                return
+            counts["Chart label"] = counts[category_field].map(
+                lambda value: str(value).replace("_", " ").title()
+            )
+            display_colors = {
+                row["Chart label"]: color_map.get(
+                    row[category_field],
+                    chart_palette[index % len(chart_palette)],
+                )
+                for index, (_, row) in enumerate(counts.iterrows())
+            }
             figure = px.pie(
                 counts,
-                names=category_field,
+                names="Chart label",
                 values="Records",
-                color=category_field,
-                hole=0.55,
-                color_discrete_map=color_map,
-                color_discrete_sequence=chart_palette,
+                color="Chart label",
+                hole=0.58,
+                color_discrete_map=display_colors,
             )
-            style_figure(figure, title)
-            figure.update_layout(legend_title_text="")
+            style_figure(figure, title, height=430)
+            figure.update_layout(
+                margin=dict(l=20, r=20, t=62, b=105),
+                legend=dict(
+                    title=dict(text=""),
+                    orientation="h",
+                    x=0.5,
+                    xanchor="center",
+                    y=-0.18,
+                    yanchor="top",
+                    font=dict(size=11),
+                ),
+            )
             figure.update_traces(
-                textposition="inside",
-                textinfo="percent+label",
+                textinfo="none",
                 hovertemplate="%{label}: %{value} records "
                 "(%{percent})<extra></extra>",
             )
@@ -3719,22 +3755,26 @@ if selected_section == "Visualisations":
                 y="Records",
                 markers=True,
             )
-            style_figure(figure, title)
+            style_figure(figure, title, height=380)
             figure.update_layout(showlegend=False)
             figure.update_xaxes(
                 title_text="Month",
                 tickformat="%b %Y",
+                nticks=6,
+                tickangle=-30,
+                automargin=True,
                 gridcolor="#E8EEF1",
             )
             figure.update_yaxes(
                 title_text="Records",
                 rangemode="tozero",
-                dtick=1,
+                tickformat=",d",
+                nticks=6,
                 gridcolor="#E8EEF1",
             )
             figure.update_traces(
-                line=dict(color="#28A6A1", width=3),
-                marker=dict(color="#E9B872", size=8),
+                line=dict(color="#28A6A1", width=2.5),
+                marker=dict(color="#123B50", size=7),
                 hovertemplate="%{x|%B %Y}<br>Records: %{y}<extra></extra>",
             )
             st.plotly_chart(
@@ -3754,22 +3794,51 @@ if selected_section == "Visualisations":
                 .reset_index(name="Records")
                 .sort_values("Records", ascending=True)
             )
+            full_names = type_counts["investigation_name"].astype(str).tolist()
+            short_names = [
+                name if len(name) <= 38 else f"{name[:35]}..."
+                for name in full_names
+            ]
+            chart_height = min(650, max(380, 130 + len(type_counts) * 30))
+            left_margin = min(
+                250,
+                max(145, max((len(name) for name in short_names), default=0) * 6),
+            )
             figure = px.bar(
                 type_counts,
                 x="Records",
                 y="investigation_name",
                 orientation="h",
-                color="investigation_name",
-                color_discrete_sequence=chart_palette,
+                color_discrete_sequence=["#28A6A1"],
                 labels={
                     "investigation_name": "Investigation name/type",
-                    "Records": "Investigations",
+                    "Records": "Number of investigations",
                 },
             )
-            style_figure(figure, "Investigations by name/type")
+            style_figure(
+                figure,
+                "Investigations by name/type",
+                height=chart_height,
+                left_margin=left_margin,
+            )
             figure.update_layout(showlegend=False)
-            figure.update_xaxes(rangemode="tozero", dtick=1, gridcolor="#E8EEF1")
-            figure.update_yaxes(title_text=None)
+            figure.update_xaxes(
+                title_text="Number of investigations",
+                rangemode="tozero",
+                tickformat=",d",
+                nticks=6,
+                gridcolor="#E8EEF1",
+            )
+            figure.update_yaxes(
+                title_text=None,
+                tickmode="array",
+                tickvals=full_names,
+                ticktext=short_names,
+                tickfont=dict(size=11),
+                categoryorder="array",
+                categoryarray=full_names,
+                automargin=True,
+            )
             figure.update_traces(
                 hovertemplate="%{y}: %{x} investigations<extra></extra>"
             )
@@ -3813,12 +3882,17 @@ if selected_section == "Visualisations":
                         "Appointments": "#E9B872",
                     },
                 )
-                style_figure(figure, "Total records by category")
+                style_figure(
+                    figure,
+                    "Total records by category",
+                    height=400,
+                )
                 figure.update_layout(showlegend=False)
                 figure.update_yaxes(
                     title_text="Records",
                     rangemode="tozero",
-                    dtick=1,
+                    tickformat=",d",
+                    nticks=6,
                     gridcolor="#E8EEF1",
                 )
                 figure.update_xaxes(title_text=None)
@@ -3915,18 +3989,16 @@ if selected_section == "Visualisations":
                     investigation_progress.append(
                         {"Progress": progress, "Records": 1}
                     )
-                progress_columns = st.columns(2)
-                with progress_columns[0]:
-                    show_doughnut(
-                        investigation_progress,
-                        "Progress",
-                        "Outstanding versus completed investigations",
-                        {
-                            "Outstanding": "#E9B872",
-                            "Completed": "#28A6A1",
-                            "Cancelled / other": "#A8B4BA",
-                        },
-                    )
+                show_doughnut(
+                    investigation_progress,
+                    "Progress",
+                    "Outstanding versus completed investigations",
+                    {
+                        "Outstanding": "#E9B872",
+                        "Completed": "#28A6A1",
+                        "Cancelled / other": "#A8B4BA",
+                    },
+                )
 
         elif visualisation_category == "Appointments":
             if not appointment_records:
