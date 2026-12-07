@@ -53,19 +53,6 @@ def initialize_database() -> DatabaseManager:
         with database_manager.connection() as connection:
             _classify_synthetic_demo_women(connection)
 
-        with database_manager.connection() as connection:
-            origin_counts = connection.execute(
-                "SELECT data_origin, COUNT(*) FROM women GROUP BY data_origin"
-            ).fetchall()
-
-        st.sidebar.write("Temporary cloud database check")
-        st.sidebar.write({
-            "demo_seeding_enabled": enable_demo_data,
-            "women_by_data_origin": {
-                origin: count for origin, count in origin_counts
-            },
-        })
-
     return database_manager
 
 
@@ -106,7 +93,8 @@ def _render_public_health_filters(
 ) -> tuple[str, str | None, date | None, date | None]:
     """Render origin and optional service-date filters."""
     origin_label = st.selectbox(
-        "Data origin",
+        "Data origi st.sidebar.write("Temporary cloud database check")
+        st.siden",
         options=list(_PUBLIC_HEALTH_ORIGIN_OPTIONS),
         index=3,
         key=f"{key_prefix}_public_health_origin",
