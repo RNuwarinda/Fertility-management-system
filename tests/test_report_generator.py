@@ -289,6 +289,103 @@ class TestReportGenerator(unittest.TestCase):
             "No outstanding follow-ups.",
         )
 
+    def test_aggregate_public_health_report_includes_counts_and_denominators(self):
+        report = ReportGenerator.generate_aggregate_public_health_report(
+            data_origin_label="Synthetic demonstration records",
+            women_count=4,
+            assessment_status_counts={
+                "open": 1,
+                "completed": 2,
+                "cancelled": 0,
+            },
+            investigation_status_counts={
+                "requested": 1,
+                "pending": 1,
+                "completed": 2,
+                "cancelled": 0,
+            },
+            appointment_status_counts={
+                "scheduled": 1,
+                "missed": 1,
+                "completed": 0,
+            },
+            completed_investigations_with_results=1,
+            completed_investigations_without_results=1,
+            unrecorded_date_counts={
+                "assessments": 0,
+                "investigations": 1,
+                "appointments": 2,
+            },
+            activity_start=date(2026, 3, 1),
+            activity_end=date(2026, 3, 31),
+        )
+
+        self.assertIn("Data origin: Synthetic demonstration records", report)
+        self.assertIn(
+            "Service activity date filter: 2026-03-01 through 2026-03-31",
+            report,
+        )
+        self.assertIn("Women represented: 4", report)
+        self.assertIn("Assessments recorded: 3", report)
+        self.assertIn("Investigations recorded: 4", report)
+        self.assertIn("Appointments recorded: 2", report)
+        self.assertIn("Completed investigations used as denominator: 2", report)
+        self.assertIn("With documented results: 50.0% (1/2)", report)
+        self.assertIn("Without documented results: 50.0% (1/2)", report)
+        self.assertIn("Outstanding requested or pending investigations: 2", report)
+        self.assertIn("Missed appointments: 1", report)
+        self.assertIn("- Investigations: 1", report)
+        self.assertNotIn("Avery Example", report)
+        self.assertNotIn("A090", report)
+
+    def test_aggregate_report_distinguishes_zero_from_unavailable_proportions(self):
+        report = ReportGenerator.generate_aggregate_public_health_report(
+            data_origin_label="Unclassified records",
+            women_count=0,
+            assessment_status_counts={},
+            investigation_status_counts={},
+            appointment_status_counts={},
+            completed_investigations_with_results=0,
+            completed_investigations_without_results=0,
+            unrecorded_date_counts={
+                "assessments": 0,
+                "investigations": 0,
+                "appointments": 0,
+            },
+        )
+
+        self.assertIn("Assessments recorded: 0", report)
+        self.assertIn("No records in this selection (0).", report)
+        self.assertIn("Completed investigations used as denominator: 0", report)
+        self.assertIn(
+            "With documented results: Not available (no completed investigations)",
+            report,
+        )
+        self.assertIn("- Appointments: 0", report)
+
+    def test_aggregate_report_rejects_negative_counts_and_reversed_dates(self):
+        arguments = {
+            "data_origin_label": "All records",
+            "women_count": 0,
+            "assessment_status_counts": {},
+            "investigation_status_counts": {},
+            "appointment_status_counts": {},
+            "completed_investigations_with_results": 0,
+            "completed_investigations_without_results": 0,
+            "unrecorded_date_counts": {},
+        }
+
+        with self.assertRaises(ValueError):
+            ReportGenerator.generate_aggregate_public_health_report(
+                **{**arguments, "women_count": -1}
+            )
+        with self.assertRaises(ValueError):
+            ReportGenerator.generate_aggregate_public_health_report(
+                **arguments,
+                activity_start=date(2026, 4, 1),
+                activity_end=date(2026, 3, 1),
+            )
+
     def test_report_generation_does_not_modify_original_records(self):
         before = (
             self.assessment.assessment_id,

@@ -18,7 +18,7 @@ from services.report_generator import ReportGenerator
 
 
 st.set_page_config(
-    page_title="Fertility Assessment and Investigation Management System",
+    page_title="Fertility Care Management and Public Health Monitoring System",
     layout="wide",
 )
 
@@ -54,22 +54,231 @@ def _remove_investigation_entry_row(row_id: int) -> None:
         ]
 
 
-st.title("Fertility Assessment and Investigation Management System")
+_PUBLIC_HEALTH_ORIGIN_OPTIONS = {
+    "Synthetic demonstration records": "synthetic_demo",
+    "Operational records": "operational",
+    "Unclassified records": "unclassified",
+    "All records": None,
+}
+
+
+def _render_public_health_filters(
+    key_prefix: str,
+) -> tuple[str, str | None, date | None, date | None]:
+    """Render origin and optional service-date filters."""
+    origin_label = st.selectbox(
+        "Data origin",
+        options=list(_PUBLIC_HEALTH_ORIGIN_OPTIONS),
+        index=3,
+        key=f"{key_prefix}_public_health_origin",
+    )
+    date_columns = st.columns(2)
+    with date_columns[0]:
+        activity_start = st.date_input(
+            "Service activity from (optional)",
+            value=None,
+            key=f"{key_prefix}_public_health_activity_start",
+        )
+    with date_columns[1]:
+        activity_end = st.date_input(
+            "Service activity through (optional)",
+            value=None,
+            key=f"{key_prefix}_public_health_activity_end",
+        )
+    return (
+        origin_label,
+        _PUBLIC_HEALTH_ORIGIN_OPTIONS[origin_label],
+        activity_start,
+        activity_end,
+    )
+
+
+def _public_health_where(
+    data_origin: str | None,
+    activity_start: date | None,
+    activity_end: date | None,
+    date_expression: str | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Build a parameterized filter using fixed internal SQL expressions."""
+    conditions = []
+    parameters = []
+    if data_origin is not None:
+        conditions.append("w.data_origin = ?")
+        parameters.append(data_origin)
+    if date_expression is not None and activity_start is not None:
+        conditions.append(f"{date_expression} >= ?")
+        parameters.append(activity_start.isoformat())
+    if date_expression is not None and activity_end is not None:
+        conditions.append(f"{date_expression} <= ?")
+        parameters.append(activity_end.isoformat())
+    return " AND ".join(conditions) or "1 = 1", tuple(parameters)
+
+
+def _load_public_health_aggregates(
+    connection: sqlite3.Connection,
+    data_origin: str | None,
+    activity_start: date | None,
+    activity_end: date | None,
+) -> dict[str, int | dict[str, int]]:
+    """Load origin-aware aggregate counts without selecting patient details."""
+    women_where, women_parameters = _public_health_where(
+        data_origin, None, None
+    )
+    women_count = connection.execute(
+        f"SELECT COUNT(*) FROM women AS w WHERE {women_where}",
+        women_parameters,
+    ).fetchone()[0]
+
+    assessment_where, assessment_parameters = _public_health_where(
+        data_origin,
+        activity_start,
+        activity_end,
+        "a.assessment_date",
+    )
+    assessment_rows = connection.execute(
+        f"""
+        SELECT a.status, COUNT(*) AS record_count
+        FROM assessments AS a
+        JOIN women AS w ON w.person_id = a.person_id
+        WHERE {assessment_where}
+        GROUP BY a.status
+        """,
+        assessment_parameters,
+    ).fetchall()
+
+    investigation_where, investigation_parameters = _public_health_where(
+        data_origin,
+        activity_start,
+        activity_end,
+        "i.investigation_date",
+    )
+    investigation_rows = connection.execute(
+        f"""
+        SELECT i.status, COUNT(*) AS record_count
+        FROM investigations AS i
+        JOIN assessments AS a ON a.assessment_id = i.assessment_id
+        JOIN women AS w ON w.person_id = a.person_id
+        WHERE {investigation_where}
+        GROUP BY i.status
+        """,
+        investigation_parameters,
+    ).fetchall()
+    result_documentation = connection.execute(
+        f"""
+        SELECT
+            COALESCE(
+                SUM(CASE WHEN TRIM(COALESCE(i.result, '')) <> '' THEN 1 ELSE 0 END),
+                0
+            ) AS with_results,
+            COALESCE(
+                SUM(CASE WHEN TRIM(COALESCE(i.result, '')) = '' THEN 1 ELSE 0 END),
+                0
+            ) AS without_results
+        FROM investigations AS i
+        JOIN assessments AS a ON a.assessment_id = i.assessment_id
+        JOIN women AS w ON w.person_id = a.person_id
+        WHERE {investigation_where} AND i.status = 'completed'
+        """,
+        investigation_parameters,
+    ).fetchone()
+
+    appointment_where, appointment_parameters = _public_health_where(
+        data_origin,
+        activity_start,
+        activity_end,
+        "ap.appointment_date",
+    )
+    appointment_rows = connection.execute(
+        f"""
+        SELECT ap.status, COUNT(*) AS record_count
+        FROM appointments AS ap
+        JOIN women AS w ON w.person_id = ap.person_id
+        WHERE {appointment_where}
+        GROUP BY ap.status
+        """,
+        appointment_parameters,
+    ).fetchall()
+
+    origin_where, origin_parameters = _public_health_where(
+        data_origin, None, None
+    )
+    unrecorded_date_counts = {
+        "assessments": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM assessments AS a
+            JOIN women AS w ON w.person_id = a.person_id
+            WHERE {origin_where} AND a.assessment_date IS NULL
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+        "investigations": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM investigations AS i
+            JOIN assessments AS a ON a.assessment_id = i.assessment_id
+            JOIN women AS w ON w.person_id = a.person_id
+            WHERE {origin_where} AND i.investigation_date IS NULL
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+        "appointments": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM appointments AS ap
+            JOIN women AS w ON w.person_id = ap.person_id
+            WHERE {origin_where} AND ap.appointment_date IS NULL
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+    }
+
+    return {
+        "women_count": int(women_count),
+        "assessment_status_counts": {
+            row["status"]: int(row["record_count"])
+            for row in assessment_rows
+        },
+        "investigation_status_counts": {
+            row["status"]: int(row["record_count"])
+            for row in investigation_rows
+        },
+        "appointment_status_counts": {
+            row["status"]: int(row["record_count"])
+            for row in appointment_rows
+        },
+        "completed_investigations_with_results": int(
+            result_documentation["with_results"]
+        ),
+        "completed_investigations_without_results": int(
+            result_documentation["without_results"]
+        ),
+        "unrecorded_date_counts": {
+            record_type: int(count)
+            for record_type, count in unrecorded_date_counts.items()
+        },
+    }
+
+
+st.title("Fertility Care Management and Public Health Monitoring System")
 st.write(
-    "Manage fictional patient profiles, assessment records, investigations, "
-    "appointments and follow-ups."
+    "Manage individual fertility care records and monitor aggregate service "
+    "activity, documentation and administrative follow-up."
 )
 
 section_descriptions = {
-    "Dashboard": "A general overview of assessment and follow-up records will appear here.",
+    "Dashboard": "Review aggregate service activity and individual care coordination.",
     "Woman Registration": "Register a fictional woman profile for demonstration purposes.",
     "Fertility Assessments": "Register an assessment for a woman already in the system.",
     "Investigations": "This section will display investigation records and their recorded results.",
     "Appointments": "This section will display appointments and outstanding follow-ups.",
-    "Reports": "This section will provide summaries of assessment and follow-up records.",
+    "Reports": (
+        "Review individual summaries, follow-ups and aggregate "
+        "public health activity."
+    ),
     "Data Quality": "Review data-quality errors and warnings across saved records.",
     "Search Records": "Search saved women, assessments, investigations and appointments.",
-    "Visualisations": "Explore interactive charts based on saved system records.",
+    "Visualisations": "Explore aggregate charts based on saved system records.",
     "Journey Tracker": "Review a woman's linked administrative record history.",
 }
 
@@ -318,17 +527,235 @@ if selected_section == "Dashboard":
         """
         <div class="dashboard-hero">
             <div>
-                <div class="dashboard-kicker">Care coordination overview</div>
-                <div class="dashboard-hero-title">Fertility care dashboard</div>
+                <div class="dashboard-kicker">
+                    Care management · public health monitoring
+                </div>
+                <div class="dashboard-hero-title">
+                    Fertility Care Management and Public Health Monitoring System
+                </div>
                 <div class="dashboard-hero-copy">
-                    A clear snapshot of registered records and outstanding follow-ups.
+                    Monitor aggregate service activity and current documentation,
+                    alongside individual care coordination.
                 </div>
             </div>
-            <div class="demo-badge">FICTIONAL DEMONSTRATION DATA</div>
+            <div class="demo-badge">FILTER AGGREGATES BY DATA ORIGIN</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+    st.subheader("Public health monitoring (aggregate)")
+    st.caption(
+        "Aggregate counts contain no patient names or record IDs. Service-date "
+        "filters use assessment_date, investigation_date and appointment_date; "
+        "these are not registration, result-entry or attendance dates. Women "
+        "represented is not date-filtered because registration dates are not stored."
+    )
+    (
+        dashboard_origin_label,
+        dashboard_data_origin,
+        dashboard_activity_start,
+        dashboard_activity_end,
+    ) = _render_public_health_filters("dashboard")
+    dashboard_date_range_invalid = (
+        dashboard_activity_start is not None
+        and dashboard_activity_end is not None
+        and dashboard_activity_start > dashboard_activity_end
+    )
+    if dashboard_date_range_invalid:
+        st.error("The service activity start date must not be after the end date.")
+    else:
+        try:
+            with database_manager.connection() as connection:
+                public_health_metrics = _load_public_health_aggregates(
+                    connection,
+                    dashboard_data_origin,
+                    dashboard_activity_start,
+                    dashboard_activity_end,
+                )
+        except sqlite3.Error as error:
+            st.error(
+                f"Could not load aggregate public health data: {error}"
+            )
+        else:
+            st.caption(
+                f"Data origin: {dashboard_origin_label}. "
+                "Records with an unrecorded service date are included when no "
+                "date filter is selected and excluded when a date filter is active."
+            )
+            st.caption(
+                "Women represented is an all-time count for the selected origin; "
+                "it is independent of the service activity date filter."
+            )
+            assessment_counts = public_health_metrics[
+                "assessment_status_counts"
+            ]
+            investigation_counts = public_health_metrics[
+                "investigation_status_counts"
+            ]
+            appointment_counts = public_health_metrics[
+                "appointment_status_counts"
+            ]
+            if not isinstance(assessment_counts, dict) or not isinstance(
+                investigation_counts, dict
+            ) or not isinstance(appointment_counts, dict):
+                raise TypeError("Aggregate status counts have an invalid shape.")
+
+            aggregate_totals = (
+                ("Women represented", public_health_metrics["women_count"]),
+                ("Assessments recorded", sum(assessment_counts.values())),
+                ("Investigations recorded", sum(investigation_counts.values())),
+                ("Appointments recorded", sum(appointment_counts.values())),
+            )
+            aggregate_columns = st.columns(4)
+            for column, (label, value) in zip(
+                aggregate_columns, aggregate_totals
+            ):
+                column.metric(label, value)
+
+            status_columns = st.columns(3)
+            status_distributions = (
+                (
+                    "Assessment status distribution",
+                    (
+                        "open",
+                        "in_progress",
+                        "completed",
+                        "follow_up_required",
+                        "cancelled",
+                    ),
+                    assessment_counts,
+                ),
+                (
+                    "Investigation status distribution",
+                    ("requested", "pending", "completed", "cancelled"),
+                    investigation_counts,
+                ),
+                (
+                    "Appointment status distribution",
+                    (
+                        "scheduled",
+                        "confirmed",
+                        "completed",
+                        "cancelled",
+                        "missed",
+                        "rescheduled",
+                    ),
+                    appointment_counts,
+                ),
+            )
+            for column, (title, statuses, counts) in zip(
+                status_columns, status_distributions
+            ):
+                with column:
+                    st.markdown(f"#### {title}")
+                    if not counts:
+                        st.caption("No records in this selection (zero).")
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "Status": status.replace("_", " ").title(),
+                                    "Records": counts.get(status, 0),
+                                }
+                                for status in statuses
+                            ]
+                        ),
+                        hide_index=True,
+                        use_container_width=True,
+                    )
+
+            completed_with_results = public_health_metrics[
+                "completed_investigations_with_results"
+            ]
+            completed_without_results = public_health_metrics[
+                "completed_investigations_without_results"
+            ]
+            if not isinstance(completed_with_results, int) or not isinstance(
+                completed_without_results, int
+            ):
+                raise TypeError("Aggregate result counts have an invalid shape.")
+            completed_investigation_denominator = (
+                completed_with_results + completed_without_results
+            )
+            if completed_investigation_denominator:
+                with_results_rate = (
+                    completed_with_results
+                    / completed_investigation_denominator
+                )
+                without_results_rate = (
+                    completed_without_results
+                    / completed_investigation_denominator
+                )
+            result_columns = st.columns(2)
+            with result_columns[0]:
+                st.metric(
+                    "Completed investigations with documented results",
+                    completed_with_results,
+                )
+                if completed_investigation_denominator:
+                    st.caption(
+                        f"{completed_with_results} of "
+                        f"{completed_investigation_denominator} completed "
+                        "investigations in this selection "
+                        f"({with_results_rate:.1%})."
+                    )
+                else:
+                    st.caption(
+                        "Proportion unavailable: no completed investigations "
+                        "in this selection (count is zero)."
+                    )
+            with result_columns[1]:
+                st.metric(
+                    "Completed investigations without documented results",
+                    completed_without_results,
+                )
+                if completed_investigation_denominator:
+                    st.caption(
+                        f"{completed_without_results} of "
+                        f"{completed_investigation_denominator} completed "
+                        "investigations in this selection "
+                        f"({without_results_rate:.1%})."
+                    )
+                else:
+                    st.caption(
+                        "Proportion unavailable: no completed investigations "
+                        "in this selection (count is zero)."
+                    )
+            st.caption(
+                "Result documentation is a measure of current saved record "
+                "status, not a historical result-entry rate. Missing results "
+                "are documentation gaps, not clinical findings."
+            )
+
+            follow_up_total = sum(
+                investigation_counts.get(status, 0)
+                for status in ("requested", "pending")
+            )
+            follow_up_columns = st.columns(2)
+            follow_up_columns[0].metric(
+                "Outstanding requested or pending investigations",
+                follow_up_total,
+            )
+            follow_up_columns[1].metric(
+                "Missed appointments",
+                appointment_counts.get("missed", 0),
+            )
+            unrecorded_date_counts = public_health_metrics[
+                "unrecorded_date_counts"
+            ]
+            if not isinstance(unrecorded_date_counts, dict):
+                raise TypeError("Unrecorded date counts have an invalid shape.")
+            st.caption(
+                "Records with no stored service date (all records for the "
+                "selected origin, regardless of the active date filter): "
+                f"assessments {unrecorded_date_counts.get('assessments', 0)}, "
+                f"investigations {unrecorded_date_counts.get('investigations', 0)}, "
+                f"appointments {unrecorded_date_counts.get('appointments', 0)}."
+            )
+
+    st.divider()
+    st.subheader("Care coordination snapshot (all data origins)")
 
     assessment_statuses = (
         "open",
@@ -1601,8 +2028,18 @@ if selected_section == "Reports":
             investigations=investigations,
             appointments=appointments,
         )
-        individual_tab, all_assessments_tab, follow_ups_tab = st.tabs(
-            ["Individual assessment", "All assessments", "Outstanding follow-ups"]
+        (
+            individual_tab,
+            all_assessments_tab,
+            follow_ups_tab,
+            aggregate_public_health_tab,
+        ) = st.tabs(
+            [
+                "Individual assessment",
+                "All assessments",
+                "Outstanding follow-ups",
+                "Aggregate public health",
+            ]
         )
         with individual_tab:
             st.subheader("Individual assessment report")
@@ -1801,6 +2238,87 @@ if selected_section == "Reports":
                 mime="text/csv",
                 key="download_outstanding_follow_ups_csv",
             )
+
+        with aggregate_public_health_tab:
+            st.subheader("Aggregate public health report")
+            st.caption(
+                "This report contains aggregate counts only. It does not show "
+                "patient names or record IDs. Result documentation reflects "
+                "current saved status, not a historical result-entry rate."
+            )
+            (
+                report_origin_label,
+                report_data_origin,
+                report_activity_start,
+                report_activity_end,
+            ) = _render_public_health_filters("reports")
+            report_date_range_invalid = (
+                report_activity_start is not None
+                and report_activity_end is not None
+                and report_activity_start > report_activity_end
+            )
+            if report_date_range_invalid:
+                st.error(
+                    "The service activity start date must not be after the end date."
+                )
+            else:
+                try:
+                    with database_manager.connection() as connection:
+                        public_health_metrics = _load_public_health_aggregates(
+                            connection,
+                            report_data_origin,
+                            report_activity_start,
+                            report_activity_end,
+                        )
+                except sqlite3.Error as error:
+                    st.error(
+                        f"Could not load aggregate report data: {error}"
+                    )
+                else:
+                    aggregate_report = (
+                        ReportGenerator.generate_aggregate_public_health_report(
+                            data_origin_label=report_origin_label,
+                            women_count=public_health_metrics["women_count"],
+                            assessment_status_counts=public_health_metrics[
+                                "assessment_status_counts"
+                            ],
+                            investigation_status_counts=public_health_metrics[
+                                "investigation_status_counts"
+                            ],
+                            appointment_status_counts=public_health_metrics[
+                                "appointment_status_counts"
+                            ],
+                            completed_investigations_with_results=(
+                                public_health_metrics[
+                                    "completed_investigations_with_results"
+                                ]
+                            ),
+                            completed_investigations_without_results=(
+                                public_health_metrics[
+                                    "completed_investigations_without_results"
+                                ]
+                            ),
+                            unrecorded_date_counts=public_health_metrics[
+                                "unrecorded_date_counts"
+                            ],
+                            activity_start=report_activity_start,
+                            activity_end=report_activity_end,
+                        )
+                    )
+                    st.text_area(
+                        "Aggregate public health summary",
+                        value=aggregate_report,
+                        height=520,
+                        disabled=True,
+                        key="aggregate_public_health_report_text",
+                    )
+                    st.download_button(
+                        "Download aggregate public health report",
+                        data=aggregate_report.encode("utf-8"),
+                        file_name="aggregate_public_health_report.txt",
+                        mime="text/plain",
+                        key="download_aggregate_public_health_report",
+                    )
 
 if selected_section == "Data Quality":
     st.markdown(
