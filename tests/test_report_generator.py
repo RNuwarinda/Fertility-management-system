@@ -316,10 +316,20 @@ class TestReportGenerator(unittest.TestCase):
                 "investigations": 1,
                 "appointments": 2,
             },
+            unrecorded_date_denominators={
+                "assessments": 3,
+                "investigations": 4,
+                "appointments": 2,
+            },
             activity_start=date(2026, 3, 1),
             activity_end=date(2026, 3, 31),
         )
 
+        self.assertIn("Facility Service Review", report)
+        self.assertIn(
+            "This is a system-level aggregate, not a facility-specific comparison.",
+            report,
+        )
         self.assertIn("Data origin: Synthetic demonstration records", report)
         self.assertIn(
             "Service activity date filter: 2026-03-01 through 2026-03-31",
@@ -334,7 +344,18 @@ class TestReportGenerator(unittest.TestCase):
         self.assertIn("Without documented results: 50.0% (1/2)", report)
         self.assertIn("Outstanding requested or pending investigations: 2", report)
         self.assertIn("Missed appointments: 1", report)
-        self.assertIn("- Investigations: 1", report)
+        self.assertIn("- Investigations: 1 of 4 records", report)
+        self.assertIn(
+            "Completed investigations without documented results - Attention; "
+            "count: 1; denominator: 2 completed investigations.",
+            report,
+        )
+        self.assertIn("Suggested administrative response:", report)
+        self.assertIn("Indicator definitions and limitations", report)
+        self.assertIn(
+            "An active period filter uses each record's stored service date",
+            report,
+        )
         self.assertNotIn("Avery Example", report)
         self.assertNotIn("A090", report)
 
@@ -362,6 +383,65 @@ class TestReportGenerator(unittest.TestCase):
             report,
         )
         self.assertIn("- Appointments: 0", report)
+        self.assertIn(
+            "Completed investigations without documented results - "
+            "Unavailable; count: 0; denominator: 0 completed investigations.",
+            report,
+        )
+        self.assertIn(
+            "Assessments with no recorded service date - Unavailable; "
+            "count: 0; denominator: Unavailable",
+            report,
+        )
+
+    def test_service_gap_findings_distinguish_zero_attention_and_unavailable(self):
+        findings = ReportGenerator.generate_service_gap_findings(
+            assessment_status_counts={
+                "completed": 2,
+                "follow_up_required": 0,
+            },
+            investigation_status_counts={
+                "completed": 2,
+                "requested": 1,
+            },
+            appointment_status_counts={"scheduled": 2},
+            completed_investigations_with_results=2,
+            completed_investigations_without_results=0,
+            unrecorded_date_counts={
+                "assessments": 0,
+                "investigations": 1,
+                "appointments": 0,
+            },
+            unrecorded_date_denominators={
+                "assessments": 2,
+                "investigations": 3,
+                "appointments": 0,
+            },
+        )
+        by_finding = {item["Finding"]: item for item in findings}
+
+        self.assertEqual(
+            by_finding["Assessments marked follow-up required"]["Status"],
+            "No finding",
+        )
+        self.assertEqual(
+            by_finding[
+                "Completed investigations without documented results"
+            ]["Status"],
+            "No finding",
+        )
+        self.assertEqual(
+            by_finding["Requested or pending investigations"]["Status"],
+            "Attention",
+        )
+        self.assertEqual(
+            by_finding["Investigations with no recorded service date"]["Count"],
+            1,
+        )
+        self.assertEqual(
+            by_finding["Appointments with no recorded service date"]["Status"],
+            "Unavailable",
+        )
 
     def test_aggregate_report_rejects_negative_counts_and_reversed_dates(self):
         arguments = {

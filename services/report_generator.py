@@ -182,6 +182,120 @@ class ReportGenerator:
         return "\n".join(lines)
 
     @staticmethod
+    def generate_service_gap_findings(
+        *,
+        assessment_status_counts: dict[str, int],
+        investigation_status_counts: dict[str, int],
+        appointment_status_counts: dict[str, int],
+        completed_investigations_with_results: int,
+        completed_investigations_without_results: int,
+        unrecorded_date_counts: dict[str, int],
+        unrecorded_date_denominators: dict[str, int] | None = None,
+    ) -> list[dict[str, str | int]]:
+        """Return aggregate attention items using only existing indicators."""
+        completed_investigations = (
+            completed_investigations_with_results
+            + completed_investigations_without_results
+        )
+        total_assessments = sum(assessment_status_counts.values())
+        total_investigations = sum(investigation_status_counts.values())
+        total_appointments = sum(appointment_status_counts.values())
+
+        def finding(
+            label: str,
+            count: int,
+            denominator: int | None,
+            denominator_label: str,
+            response: str,
+            period_note: str = "",
+        ) -> dict[str, str | int]:
+            if denominator is None:
+                status = "Attention" if count else "Unavailable"
+                denominator_text = "Unavailable"
+            elif denominator == 0:
+                status = "Unavailable"
+                denominator_text = f"0 {denominator_label}"
+            else:
+                status = "Attention" if count else "No finding"
+                denominator_text = f"{denominator:,} {denominator_label}"
+            if period_note:
+                denominator_text += f" ({period_note})"
+            return {
+                "Finding": label,
+                "Status": status,
+                "Count": count,
+                "Denominator": denominator_text,
+                "Suggested administrative response": response,
+            }
+
+        findings = [
+            finding(
+                "Assessments marked follow-up required",
+                assessment_status_counts.get("follow_up_required", 0),
+                total_assessments,
+                "assessments",
+                "Review whether an administrative follow-up is assigned and "
+                "recorded under the local workflow.",
+            ),
+            finding(
+                "Completed investigations without documented results",
+                completed_investigations_without_results,
+                completed_investigations,
+                "completed investigations",
+                "Review the record for documentation completeness; do not "
+                "infer a clinical finding.",
+            ),
+            finding(
+                "Requested or pending investigations",
+                investigation_status_counts.get("requested", 0)
+                + investigation_status_counts.get("pending", 0),
+                total_investigations,
+                "investigations",
+                "Review administrative status and follow-up ownership under "
+                "the local workflow.",
+            ),
+            finding(
+                "Missed appointments",
+                appointment_status_counts.get("missed", 0),
+                total_appointments,
+                "appointments",
+                "Review scheduling and recorded status; do not infer the "
+                "reason or label a person lost to follow-up.",
+            ),
+        ]
+        date_responses = {
+            "assessments": (
+                "Verify the assessment date from source documentation; do not "
+                "estimate it."
+            ),
+            "investigations": (
+                "Verify the investigation date from source documentation; do "
+                "not estimate it."
+            ),
+            "appointments": (
+                "Verify the scheduled appointment date from source "
+                "documentation; do not estimate it."
+            ),
+        }
+        for record_type in ("assessments", "investigations", "appointments"):
+            denominator = (
+                None
+                if unrecorded_date_denominators is None
+                else unrecorded_date_denominators.get(record_type)
+            )
+            findings.append(
+                finding(
+                    f"{record_type.title()} with no recorded service date",
+                    unrecorded_date_counts.get(record_type, 0),
+                    denominator,
+                    record_type,
+                    date_responses[record_type],
+                    "all records for selected origin; not period-filtered",
+                )
+            )
+        return findings
+
+    @staticmethod
     def generate_aggregate_public_health_report(
         *,
         data_origin_label: str,
@@ -194,8 +308,9 @@ class ReportGenerator:
         unrecorded_date_counts: dict[str, int],
         activity_start: date | None = None,
         activity_end: date | None = None,
+        unrecorded_date_denominators: dict[str, int] | None = None,
     ) -> str:
-        """Format aggregate counts without including individual record details."""
+        """Format an aggregate facility service review without patient details."""
         if not isinstance(data_origin_label, str) or not data_origin_label.strip():
             raise ValueError("data_origin_label must be a nonblank string.")
 
@@ -218,6 +333,11 @@ class ReportGenerator:
         validate_counts("investigation_status_counts", investigation_status_counts)
         validate_counts("appointment_status_counts", appointment_status_counts)
         validate_counts("unrecorded_date_counts", unrecorded_date_counts)
+        if unrecorded_date_denominators is not None:
+            validate_counts(
+                "unrecorded_date_denominators",
+                unrecorded_date_denominators,
+            )
         validate_count(
             "completed_investigations_with_results",
             completed_investigations_with_results,
@@ -280,6 +400,19 @@ class ReportGenerator:
             investigation_status_counts.get(status, 0)
             for status in ("requested", "pending")
         )
+        service_gap_findings = ReportGenerator.generate_service_gap_findings(
+            investigation_status_counts=investigation_status_counts,
+            appointment_status_counts=appointment_status_counts,
+            assessment_status_counts=assessment_status_counts,
+            completed_investigations_with_results=(
+                completed_investigations_with_results
+            ),
+            completed_investigations_without_results=(
+                completed_investigations_without_results
+            ),
+            unrecorded_date_counts=unrecorded_date_counts,
+            unrecorded_date_denominators=unrecorded_date_denominators,
+        )
         if completed_investigation_count:
             with_results_proportion = (
                 completed_investigations_with_results
@@ -310,9 +443,12 @@ class ReportGenerator:
             )
 
         lines = [
-            "Aggregate Public Health Monitoring Report",
+            "Facility Service Review",
             f"Data origin: {data_origin_label.strip()}",
             f"Service activity date filter: {date_filter}",
+            "Facility attribution is unavailable: the existing schema does "
+            "not link these records to facilities. This is a system-level "
+            "aggregate, not a facility-specific comparison.",
             "",
             f"Women represented: {women_count}",
             "This count is not filtered by activity dates because a woman "
@@ -384,7 +520,50 @@ class ReportGenerator:
             lines.append(
                 f"- {record_type.title()}: "
                 f"{unrecorded_date_counts.get(record_type, 0)}"
+                + (
+                    f" of {unrecorded_date_denominators[record_type]} "
+                    "records for the selected origin"
+                    if unrecorded_date_denominators is not None
+                    and record_type in unrecorded_date_denominators
+                    else " (denominator unavailable)"
+                )
             )
+        lines.extend(["", "Service Gaps and Management Attention"])
+        for item in service_gap_findings:
+            lines.extend(
+                [
+                    f"- {item['Finding']} - {item['Status']}; count: "
+                    f"{item['Count']}; denominator: {item['Denominator']}.",
+                    f"  Suggested administrative response: "
+                    f"{item['Suggested administrative response']}",
+                ]
+            )
+        lines.extend(
+            [
+                "",
+                "Indicator definitions and limitations",
+                "- Service counts and status distributions include records "
+                "linked to women in the selected data origin. An active "
+                "period filter uses each record's stored service date; "
+                "undated records are excluded from that filtered selection.",
+                "- Completed-result documentation is the current count of "
+                "completed investigations with a nonblank result, divided "
+                "by all completed investigations in the selected origin and "
+                "service-date range. It is not a historical entry-rate.",
+                "- Outstanding investigations are records with requested or "
+                "pending status; this is not a clinical urgency measure.",
+                "- Missed appointments use the saved appointment status and "
+                "scheduled date; status does not establish attendance date "
+                "or the reason for non-attendance.",
+                "- Missing-date counts cover all records for the selected "
+                "origin because records without dates cannot be attributed "
+                "to the selected period.",
+                "- Women represented is not period-filtered because a "
+                "registration date is not stored.",
+                "- No population denominator is available for service "
+                "coverage or population-utilisation rates.",
+            ]
+        )
         lines.append(
             "Service date filters use assessment_date, investigation_date, "
             "and appointment_date. They are not registration, result-entry, "

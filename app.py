@@ -232,6 +232,36 @@ def _load_public_health_aggregates(
             origin_parameters,
         ).fetchone()[0],
     }
+    unrecorded_date_denominators = {
+        "assessments": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM assessments AS a
+            JOIN women AS w ON w.person_id = a.person_id
+            WHERE {origin_where}
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+        "investigations": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM investigations AS i
+            JOIN assessments AS a ON a.assessment_id = i.assessment_id
+            JOIN women AS w ON w.person_id = a.person_id
+            WHERE {origin_where}
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+        "appointments": connection.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM appointments AS ap
+            JOIN women AS w ON w.person_id = ap.person_id
+            WHERE {origin_where}
+            """,
+            origin_parameters,
+        ).fetchone()[0],
+    }
 
     return {
         "women_count": int(women_count),
@@ -256,6 +286,10 @@ def _load_public_health_aggregates(
         "unrecorded_date_counts": {
             record_type: int(count)
             for record_type, count in unrecorded_date_counts.items()
+        },
+        "unrecorded_date_denominators": {
+            record_type: int(count)
+            for record_type, count in unrecorded_date_denominators.items()
         },
     }
 
@@ -744,14 +778,49 @@ if selected_section == "Dashboard":
             unrecorded_date_counts = public_health_metrics[
                 "unrecorded_date_counts"
             ]
-            if not isinstance(unrecorded_date_counts, dict):
-                raise TypeError("Unrecorded date counts have an invalid shape.")
+            unrecorded_date_denominators = public_health_metrics[
+                "unrecorded_date_denominators"
+            ]
+            if not isinstance(unrecorded_date_counts, dict) or not isinstance(
+                unrecorded_date_denominators, dict
+            ):
+                raise TypeError("Unrecorded date aggregates have an invalid shape.")
             st.caption(
                 "Records with no stored service date (all records for the "
                 "selected origin, regardless of the active date filter): "
                 f"assessments {unrecorded_date_counts.get('assessments', 0)}, "
                 f"investigations {unrecorded_date_counts.get('investigations', 0)}, "
                 f"appointments {unrecorded_date_counts.get('appointments', 0)}."
+            )
+            st.subheader("Service Gaps and Management Attention")
+            st.caption(
+                "These are administrative review prompts based on aggregate "
+                "records, not clinical findings. Missing-date counts use all "
+                "records for the selected origin, not only the selected period. "
+                "Facility attribution is unavailable because records are not "
+                "linked to facilities."
+            )
+            service_gap_findings = (
+                ReportGenerator.generate_service_gap_findings(
+                    assessment_status_counts=assessment_counts,
+                    investigation_status_counts=investigation_counts,
+                    appointment_status_counts=appointment_counts,
+                    completed_investigations_with_results=(
+                        completed_with_results
+                    ),
+                    completed_investigations_without_results=(
+                        completed_without_results
+                    ),
+                    unrecorded_date_counts=unrecorded_date_counts,
+                    unrecorded_date_denominators=(
+                        unrecorded_date_denominators
+                    ),
+                )
+            )
+            st.dataframe(
+                pd.DataFrame(service_gap_findings),
+                hide_index=True,
+                use_container_width=True,
             )
 
     st.divider()
@@ -2038,7 +2107,7 @@ if selected_section == "Reports":
                 "Individual assessment",
                 "All assessments",
                 "Outstanding follow-ups",
-                "Aggregate public health",
+                "Facility Service Review",
             ]
         )
         with individual_tab:
@@ -2240,11 +2309,13 @@ if selected_section == "Reports":
             )
 
         with aggregate_public_health_tab:
-            st.subheader("Aggregate public health report")
+            st.subheader("Facility Service Review")
             st.caption(
                 "This report contains aggregate counts only. It does not show "
                 "patient names or record IDs. Result documentation reflects "
-                "current saved status, not a historical result-entry rate."
+                "current saved status, not a historical result-entry rate. "
+                "Records are not linked to facilities, so the review is "
+                "system-level rather than facility-specific."
             )
             (
                 report_origin_label,
@@ -2301,23 +2372,26 @@ if selected_section == "Reports":
                             unrecorded_date_counts=public_health_metrics[
                                 "unrecorded_date_counts"
                             ],
+                            unrecorded_date_denominators=public_health_metrics[
+                                "unrecorded_date_denominators"
+                            ],
                             activity_start=report_activity_start,
                             activity_end=report_activity_end,
                         )
                     )
                     st.text_area(
-                        "Aggregate public health summary",
+                        "Facility Service Review",
                         value=aggregate_report,
                         height=520,
                         disabled=True,
                         key="aggregate_public_health_report_text",
                     )
                     st.download_button(
-                        "Download aggregate public health report",
+                        "Download Facility Service Review",
                         data=aggregate_report.encode("utf-8"),
-                        file_name="aggregate_public_health_report.txt",
+                        file_name="facility_service_review.txt",
                         mime="text/plain",
-                        key="download_aggregate_public_health_report",
+                        key="download_facility_service_review",
                     )
 
 if selected_section == "Data Quality":
