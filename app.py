@@ -14,6 +14,7 @@ from models.woman import Woman
 from services.database import DatabaseManager
 from services.data_quality_checker import DataQualityChecker
 from services.journey_tracker import JourneyTracker
+from services.migrations import migrate_database
 from services.report_generator import ReportGenerator
 
 
@@ -28,6 +29,7 @@ def initialize_database() -> DatabaseManager:
     """Create and initialize the shared database manager."""
     database_manager = DatabaseManager()
     database_manager.initialize_database()
+    migrate_database(database_manager)
     return database_manager
 
 
