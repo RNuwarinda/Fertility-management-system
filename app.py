@@ -93,8 +93,7 @@ def _render_public_health_filters(
 ) -> tuple[str, str | None, date | None, date | None]:
     """Render origin and optional service-date filters."""
     origin_label = st.selectbox(
-        "Data origi st.sidebar.write("Temporary cloud database check")
-        st.siden",
+        "Data origin",
         options=list(_PUBLIC_HEALTH_ORIGIN_OPTIONS),
         index=3,
         key=f"{key_prefix}_public_health_origin",
