@@ -6,6 +6,7 @@ from datetime import date, datetime
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
 from models.appointment import Appointment
 from models.fertility_assessment import FertilityAssessment
@@ -14,7 +15,14 @@ from models.woman import Woman
 from services.database import DatabaseManager
 from services.data_quality_checker import DataQualityChecker
 from services.journey_tracker import JourneyTracker
-from services.migrations import migrate_database
+from services.migrations import (
+    _classify_synthetic_demo_women,
+    migrate_database,
+)
+from services.demo_data_generator import generate_demo_women
+from services.demo_assessment_generator import generate_demo_assessments
+from services.demo_appointment_generator import generate_demo_appointments
+from services.demo_investigation_generator import generate_demo_investigations
 from services.report_generator import ReportGenerator
 
 
@@ -30,6 +38,21 @@ def initialize_database() -> DatabaseManager:
     database_manager = DatabaseManager()
     database_manager.initialize_database()
     migrate_database(database_manager)
+
+    try:
+        enable_demo_data = st.secrets.get("ENABLE_DEMO_DATA", False)
+    except StreamlitSecretNotFoundError:
+        enable_demo_data = False
+
+    if enable_demo_data:
+        generate_demo_women(database_manager)
+        generate_demo_assessments(database_manager)
+        generate_demo_appointments(database_manager)
+        generate_demo_investigations(database_manager)
+
+        with database_manager.connection() as connection:
+            _classify_synthetic_demo_women(connection)
+
     return database_manager
 
 
