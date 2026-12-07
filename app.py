@@ -53,7 +53,21 @@ def initialize_database() -> DatabaseManager:
         with database_manager.connection() as connection:
             _classify_synthetic_demo_women(connection)
 
+        with database_manager.connection() as connection:
+            origin_counts = connection.execute(
+                "SELECT data_origin, COUNT(*) FROM women GROUP BY data_origin"
+            ).fetchall()
+
+        st.sidebar.write("Temporary cloud database check")
+        st.sidebar.write({
+            "demo_seeding_enabled": enable_demo_data,
+            "women_by_data_origin": {
+                origin: count for origin, count in origin_counts
+            },
+        })
+
     return database_manager
+
 
 
 database_manager = initialize_database()
